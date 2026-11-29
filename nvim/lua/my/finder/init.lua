@@ -74,8 +74,20 @@ end
 ---@param opts? table
 function M.files(opts)
   register_command()
-  local source = require('my.finder.sources.files').new()
+  local source = require('my.finder.sources.files').new({ view = opts and opts.view })
   ui.open(source, opts)
+end
+
+---@param opts? table
+function M.file_tree(opts)
+  register_command()
+  local o = vim.tbl_extend('force', opts or {}, { view = 'tree' })
+  local source = require('my.finder.sources.files').new({
+    view = 'tree',
+    name = 'file_tree',
+    title = 'File Tree',
+  })
+  ui.open(source, o)
 end
 
 ---@param dir string
@@ -83,7 +95,21 @@ end
 function M.files_in_dir(dir, opts)
   register_command()
   local o = vim.tbl_extend('force', opts or {}, { dir = dir })
-  local source = require('my.finder.sources.files').new({ dir = dir, name = 'files_in_dir', title = 'Files (' .. dir .. ')' })
+  local source = require('my.finder.sources.files').new({ dir = dir, name = 'files_in_dir', title = 'Files (' .. dir .. ')', view = opts and opts.view })
+  ui.open(source, o)
+end
+
+---@param dir string
+---@param opts? table
+function M.file_tree_in_dir(dir, opts)
+  register_command()
+  local o = vim.tbl_extend('force', opts or {}, { dir = dir, view = 'tree' })
+  local source = require('my.finder.sources.files').new({
+    dir = dir,
+    view = 'tree',
+    name = 'file_tree_in_dir',
+    title = 'File Tree (' .. dir .. ')',
+  })
   ui.open(source, o)
 end
 

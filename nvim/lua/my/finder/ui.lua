@@ -36,6 +36,8 @@ local function setup_highlights()
     vim.api.nvim_set_hl(0, 'MyFinderFileHeader', { fg = '#74c0fc', bold = true, default = true })
   end
   vim.api.nvim_set_hl(0, 'MyFinderSectionRule', { link = 'Comment', default = true })
+  vim.api.nvim_set_hl(0, 'MyFinderTreeGuide', { link = 'Comment', default = true })
+  vim.api.nvim_set_hl(0, 'MyFinderTreeDir', { link = 'Directory', default = true })
 end
 
 local state = {
@@ -176,9 +178,11 @@ local function ensure_top_virt_lines()
     if not vlines or #vlines == 0 then
       return
     end
-    -- Show all virt_lines above line 1; when scrolled to a later section's first item,
-    -- show only the header line (last virtual line) so there's no leading blank line at the top edge.
-    local want = (view.topline == 1) and #vlines or 1
+    -- Show all virt_lines above line 1 (or when opted in for multi-line tree headers);
+    -- when scrolled to a later section's first item, show only the header line so there's no leading blank line.
+    local want = (view.topline == 1 or top_item.show_all_top_virt_lines or (state.source and state.source.show_all_top_virt_lines))
+      and #vlines
+      or 1
     if view.topfill < want then
       local win_h = vim.api.nvim_win_get_height(win)
       local max_fill
@@ -195,7 +199,7 @@ local function ensure_top_virt_lines()
   end)
 end
 
-local function render_list(preserve_cursor)
+local function render_list(preserve_cursor, prev_cursor_id)
   local buf = state.list_buf
   local win = state.list_win
   if not buf or not vim.api.nvim_buf_is_valid(buf) then
@@ -206,7 +210,9 @@ local function render_list(preserve_cursor)
   local prev_id = nil
   if preserve_cursor and win and vim.api.nvim_win_is_valid(win) then
     prev_line = vim.api.nvim_win_get_cursor(win)[1]
-    if state.items[prev_line] then
+    if prev_cursor_id ~= nil then
+      prev_id = prev_cursor_id or nil
+    elseif state.items[prev_line] then
       prev_id = state.items[prev_line].id
     end
   end
@@ -260,7 +266,7 @@ local function render_list(preserve_cursor)
         for _, byte_idx in ipairs(item.match_indices) do
           local s = base_off + byte_idx
           if s >= base_off and s < #line_str then
-            table.insert(highlights, { row, s, s + 1, 'MyFinderMatch' })
+            table.insert(highlights, { row, s, s + 1, 'MyFinderMatch', 160 })
           end
         end
       end
@@ -277,7 +283,7 @@ local function render_list(preserve_cursor)
     pcall(vim.api.nvim_buf_set_extmark, buf, ns_list, h[1], h[2], {
       end_col = h[3],
       hl_group = h[4],
-      priority = 150,
+      priority = h[5] or 150,
     })
   end
   for _, v in ipairs(virt_lines_entries) do
@@ -377,13 +383,21 @@ local start_scan_poll_if_needed
 
 local function apply_search_results(res, opts)
   opts = opts or {}
+  local prev_cursor_id = false
+  if opts.preserve_cursor and state.list_win and vim.api.nvim_win_is_valid(state.list_win) then
+    local prev_line = vim.api.nvim_win_get_cursor(state.list_win)[1]
+    if state.items[prev_line] then
+      prev_cursor_id = state.items[prev_line].id
+    end
+  end
+
   state.items = res.items or {}
   state.total_matched = res.total_matched or #state.items
   state.total_items = res.total_items or #state.items
   state.scanning = res.scanning == true
   state.has_more = res.has_more == true
 
-  render_list(opts.preserve_cursor)
+  render_list(opts.preserve_cursor, prev_cursor_id)
 
   local restore_id = opts.restore_cursor_id or res.restore_cursor_id
   local restore_line = opts.restore_cursor_line or res.restore_cursor_line
