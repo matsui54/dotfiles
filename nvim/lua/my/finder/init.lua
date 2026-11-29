@@ -150,6 +150,15 @@ function M.command_history(opts)
   ui.open(source, opts)
 end
 
+---@param opts? table
+function M.keymaps(opts)
+  register_command()
+  local source = require('my.finder.sources.keymaps').new(opts)
+  ui.open(source, opts)
+end
+
+M.keymap = M.keymaps
+
 function M.resume()
   register_command()
   ui.resume()
