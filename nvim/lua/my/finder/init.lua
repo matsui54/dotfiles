@@ -95,9 +95,25 @@ function M.live_grep(opts)
 end
 
 ---@param opts? table
+function M.blines(opts)
+  register_command()
+  local source = require('my.finder.sources.blines').new(opts)
+  ui.open(source, opts)
+end
+
+M.lines = M.blines
+
+---@param opts? table
 function M.buffers(opts)
   register_command()
   local source = require('my.finder.sources.buffers').new()
+  ui.open(source, opts)
+end
+
+---@param opts? table
+function M.terminals(opts)
+  register_command()
+  local source = require('my.finder.sources.terminals').new()
   ui.open(source, opts)
 end
 

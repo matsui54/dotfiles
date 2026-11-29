@@ -400,6 +400,9 @@ local function apply_search_results(res, opts)
     if (found or restore_line ~= nil) and state.list_win and vim.api.nvim_win_is_valid(state.list_win) and #state.items > 0 then
       target_line = math.max(1, math.min(target_line, #state.items))
       pcall(vim.api.nvim_win_set_cursor, state.list_win, { target_line, 0 })
+      pcall(vim.api.nvim_win_call, state.list_win, function()
+        vim.cmd('normal! zz')
+      end)
       ensure_top_virt_lines()
     end
   end

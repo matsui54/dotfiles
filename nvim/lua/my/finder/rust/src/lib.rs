@@ -15,6 +15,7 @@ use fff_search::{
 use frizbee::{Config as FrizbeeConfig, Matcher as FrizbeeMatcher, Pattern as FrizbeePattern};
 use mlua::prelude::*;
 
+mod blines;
 mod git_log;
 mod git_status;
 
@@ -1154,6 +1155,99 @@ fn lua_search_git_status(
     Ok(tbl)
 }
 
+fn blines_open_to_lua(lua: &Lua, out: blines::BlinesOpenOut) -> LuaResult<LuaTable> {
+    let tbl = lua.create_table()?;
+    tbl.set("session_id", out.session_id)?;
+    tbl.set("total_lines", out.total_lines)?;
+    tbl.set("cached", out.cached)?;
+    Ok(tbl)
+}
+
+fn lua_blines_check_cache(
+    lua: &Lua,
+    (buf_id, changedtick): (i64, i64),
+) -> LuaResult<LuaValue> {
+    match blines::check_cache(buf_id, changedtick).map_err(LuaError::external)? {
+        Some(out) => Ok(LuaValue::Table(blines_open_to_lua(lua, out)?)),
+        None => Ok(LuaValue::Nil),
+    }
+}
+
+fn lua_blines_open(
+    lua: &Lua,
+    (buf_id, changedtick, lines): (i64, i64, Vec<String>),
+) -> LuaResult<LuaTable> {
+    let out = blines::open_session(buf_id, changedtick, lines).map_err(LuaError::external)?;
+    blines_open_to_lua(lua, out)
+}
+
+fn lua_blines_search(
+    lua: &Lua,
+    (session_id, query, opts): (u64, String, Option<LuaTable>),
+) -> LuaResult<LuaTable> {
+    let mut mode = blines::BlinesMode::Plain;
+    let mut limit = blines::DEFAULT_QUERY_LIMIT;
+    let mut empty_limit = blines::DEFAULT_EMPTY_LIMIT;
+    let mut origin_lnum = 1usize;
+    let mut origin_col = 0usize;
+
+    if let Some(t) = opts {
+        let mode_str = t.get::<Option<String>>("mode")?;
+        mode = blines::parse_mode(mode_str.as_deref());
+        if let Some(l) = t.get::<Option<usize>>("limit")? {
+            limit = l.max(1);
+        }
+        if let Some(el) = t.get::<Option<usize>>("empty_limit")? {
+            empty_limit = el.max(1);
+        }
+        if let Some(lnum) = t.get::<Option<usize>>("origin_lnum")? {
+            origin_lnum = lnum.max(1);
+        }
+        if let Some(col) = t.get::<Option<usize>>("origin_col")? {
+            origin_col = col;
+        }
+    }
+
+    let out = blines::search_session(
+        session_id,
+        &query,
+        mode,
+        limit,
+        empty_limit,
+        origin_lnum,
+        origin_col,
+    )
+    .map_err(LuaError::external)?;
+
+    let tbl = lua.create_table()?;
+    let lua_items = lua.create_table_with_capacity(out.items.len(), 0)?;
+    for (idx, item) in out.items.into_iter().enumerate() {
+        let row = lua.create_table()?;
+        row.set("lnum", item.lnum)?;
+        row.set("col", item.col)?;
+        row.set("text", item.text.as_ref())?;
+        row.set("score", item.score)?;
+
+        let ranges_tbl = lua.create_table_with_capacity(item.match_ranges.len(), 0)?;
+        for (i, (start, end)) in item.match_ranges.into_iter().enumerate() {
+            let pair = lua.create_table_with_capacity(2, 0)?;
+            pair.set(1, start)?;
+            pair.set(2, end)?;
+            ranges_tbl.set(i + 1, pair)?;
+        }
+        row.set("match_ranges", ranges_tbl)?;
+        lua_items.set(idx + 1, row)?;
+    }
+
+    tbl.set("exists", out.exists)?;
+    tbl.set("items", lua_items)?;
+    tbl.set("total_matched", out.total_matched)?;
+    tbl.set("total_items", out.total_items)?;
+    tbl.set("has_more", out.has_more)?;
+    tbl.set("nearest_idx", out.nearest_idx)?;
+    Ok(tbl)
+}
+
 #[mlua::lua_module]
 fn my_finder_native(lua: &Lua) -> LuaResult<LuaTable> {
     let exports = lua.create_table()?;
@@ -1188,6 +1282,12 @@ fn my_finder_native(lua: &Lua) -> LuaResult<LuaTable> {
         lua.create_function(lua_git_log_load_more)?,
     )?;
     exports.set("git_log_cancel", lua.create_function(lua_git_log_cancel)?)?;
+    exports.set(
+        "blines_check_cache",
+        lua.create_function(lua_blines_check_cache)?,
+    )?;
+    exports.set("blines_open", lua.create_function(lua_blines_open)?)?;
+    exports.set("blines_search", lua.create_function(lua_blines_search)?)?;
     Ok(exports)
 }
 

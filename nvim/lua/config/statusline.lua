@@ -1,11 +1,21 @@
 -- Statusline configuration
 
+local function buffer_label()
+  if vim.bo.buftype == "terminal" and package.loaded["my.term"] then
+    local label = require("my.term").statusline_label(0)
+    if label and label ~= "" then
+      return "%<" .. label:gsub("%%", "%%%%")
+    end
+  end
+  return "%<%f"
+end
+
 -- Active バッファ用 statusline (Gitブランチ、LSP、診断等を含む完全版)
 local function active_statusline()
   local parts = {}
 
   -- 左側: ファイル名 (%< で必要時に切り詰め)
-  table.insert(parts, "%<%f")
+  table.insert(parts, buffer_label())
 
   -- バッファ状態フラグ: ヘルプ (%h), プレビュー (%w), 変更 [%+], 読み込み専用 [RO], ターミナル終了コード
   table.insert(parts, "%( %h%w%m%r%{v:lua.require('vim._core.util').term_exitcode()}%)")
@@ -56,7 +66,7 @@ local function inactive_statusline()
   local parts = {}
 
   -- 左側: ファイル名 (%< で必要時に切り詰め)
-  table.insert(parts, "%<%f")
+  table.insert(parts, buffer_label())
 
   -- バッファ状態フラグ: ヘルプ (%h), プレビュー (%w), 変更 [%+], 読み込み専用 [RO], ターミナル終了コード
   table.insert(parts, "%( %h%w%m%r%{v:lua.require('vim._core.util').term_exitcode()}%)")

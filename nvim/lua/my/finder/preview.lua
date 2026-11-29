@@ -81,9 +81,12 @@ end
 ---@param buf integer
 ---@param path string|nil
 ---@param lines string[]
-local function attach_lightweight_ts(buf, path, lines)
+---@param filetype? string|nil
+local function attach_lightweight_ts(buf, path, lines, filetype)
   pcall(vim.treesitter.stop, buf)
-  if not path or path == '' or #lines == 0 or #lines > MAX_TS_LINES then
+  local has_path = path and path ~= ''
+  local has_ft = filetype and filetype ~= ''
+  if (not has_path and not has_ft) or #lines == 0 or #lines > MAX_TS_LINES then
     return
   end
 
@@ -94,7 +97,10 @@ local function attach_lightweight_ts(buf, path, lines)
     end
   end
 
-  local ft = vim.filetype.match({ filename = path, buf = buf })
+  local ft = has_path and vim.filetype.match({ filename = path, buf = buf }) or nil
+  if (not ft or ft == '') and has_ft then
+    ft = filetype
+  end
   if not ft or ft == '' then
     return
   end
@@ -109,7 +115,7 @@ end
 
 ---@param win integer
 ---@param lines string[]
----@param opts? { path?: string, lnum?: integer, col?: integer, line_offset?: integer, ranges?: integer[][], skip_ts?: boolean }
+---@param opts? { path?: string, filetype?: string, lnum?: integer, col?: integer, line_offset?: integer, ranges?: integer[][], skip_ts?: boolean }
 local function render_lines(win, lines, opts)
   opts = opts or {}
   if not win or not vim.api.nvim_win_is_valid(win) then
@@ -133,7 +139,7 @@ local function render_lines(win, lines, opts)
   vim.bo[buf].modified = false
 
   if not opts.skip_ts then
-    attach_lightweight_ts(buf, opts.path, lines)
+    attach_lightweight_ts(buf, opts.path, lines, opts.filetype)
   end
 
   if type(opts.highlights) == 'table' then
@@ -256,6 +262,7 @@ local function preview_loaded_buffer(win, buf, item)
   local lines = vim.api.nvim_buf_get_lines(buf, start_0, end_0, false)
   render_lines(win, lines, {
     path = item.path or vim.api.nvim_buf_get_name(buf),
+    filetype = vim.bo[buf].filetype,
     lnum = item.lnum,
     col = item.col,
     line_offset = start_0,

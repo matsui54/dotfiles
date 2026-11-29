@@ -7,7 +7,9 @@ HISTSIZE=5000
 SAVEHIST=100000
 HISTFILE=~/.zsh_history
 
-EDITOR='nvim'
+if [[ -z "$EDITOR" ]]; then
+  export EDITOR='nvim'
+fi
 
 eval "$(dircolors -b)"
 alias ls='ls --color=auto'
@@ -75,6 +77,16 @@ bindkey -e
 autoload -Uz edit-command-line; zle -N edit-command-line
 bindkey "\C-x\C-e" edit-command-line
 
+_zsh_edit_command_line_wrapper() {
+  local target="${VISUAL:-${EDITOR:-nvim}}"
+  local -a cmd
+  cmd=("${(@Q)${(z)target}}")
+  "${(@)cmd}" "$1"
+}
+if [[ -n "$NVIM" && ( -n "$GUISE_ADDRESS" || ( "${VISUAL:-$EDITOR}" != "nvim" && "${VISUAL:-$EDITOR}" != "vim" ) ) ]]; then
+  zstyle ':zle:edit-command-line' editor _zsh_edit_command_line_wrapper
+fi
+
 # Use vim keys in tab complete menu:
 zmodload zsh/complist
 bindkey -M menuselect 'h' vi-backward-char
@@ -139,4 +151,47 @@ if [[ -f ~/.zsh/git-prompt.zsh/git-prompt.zsh || -f ~/git-prompt.zsh/git-prompt.
     PROMPT=$'┏╸%(?..%F{red}%?%f · )%B%~%b$(gitprompt)\n┗╸%F{blue}❯%f%F{cyan}❯%f%F{green}❯%f '
   fi
   RPROMPT=''
+fi
+
+# OSC 133 (shell integration) & OSC 7 (cwd tracking)
+if [[ -o interactive && "$TERM" != "dumb" ]]; then
+  autoload -Uz add-zsh-hook
+  typeset -g _my_osc133_cmd_executed=0
+
+  _my_osc7_cwd() {
+    local LC_ALL=C
+    local p="$PWD"
+    local encoded=""
+    local i ch hex
+    for (( i = 1; i <= ${#p}; i++ )); do
+      ch="${p[$i]}"
+      case "$ch" in
+        [a-zA-Z0-9._~/-]) encoded+="$ch" ;;
+        *) printf -v hex '%%%02X' "'$ch"; encoded+="$hex" ;;
+      esac
+    done
+    printf '\e]7;file://%s%s\a' "${HOST:-localhost}" "$encoded"
+  }
+
+  _my_osc133_precmd() {
+    local last_exit=$?
+    if (( _my_osc133_cmd_executed )); then
+      printf '\e]133;D;%d\a' "$last_exit"
+      _my_osc133_cmd_executed=0
+    fi
+    _my_osc7_cwd
+    printf '\e]133;A\a'
+  }
+
+  _my_osc133_preexec() {
+    _my_osc133_cmd_executed=1
+    printf '\e]133;C\a'
+  }
+
+  add-zsh-hook precmd _my_osc133_precmd
+  add-zsh-hook preexec _my_osc133_preexec
+
+  if [[ "$PROMPT" != *'133;B'* ]]; then
+    PROMPT+=$'%{\e]133;B\a%}'
+  fi
 fi
