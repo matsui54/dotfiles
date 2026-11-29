@@ -113,32 +113,6 @@ local function apply_term_win_opts(win)
   vim.wo[win].winfixbuf = false
 end
 
----@return boolean
-function M.is_empty_single_window()
-  if vim.fn.winnr('$') ~= 1 then
-    return false
-  end
-  local win = vim.api.nvim_get_current_win()
-  if is_floating(win) then
-    return false
-  end
-  local buf = vim.api.nvim_win_get_buf(win)
-  if not vim.api.nvim_buf_is_valid(buf) then
-    return false
-  end
-  if vim.bo[buf].buftype ~= '' or vim.bo[buf].modified then
-    return false
-  end
-  if vim.api.nvim_buf_get_name(buf) ~= '' then
-    return false
-  end
-  if vim.api.nvim_buf_line_count(buf) > 1 then
-    return false
-  end
-  local first = vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] or ''
-  return first == ''
-end
-
 ---@param win integer
 function M.record_size(win)
   if not win or not vim.api.nvim_win_is_valid(win) or is_floating(win) then
@@ -177,17 +151,11 @@ end
 ---@param buf integer
 ---@param entry? MyTermEntry
 ---@param layout? 'vertical'|'horizontal'|'float'|'tab'|'current'
----@param opts? { allow_current_if_empty?: boolean }
 ---@return integer win
-function M.open_buf(buf, entry, layout, opts)
+function M.open_buf(buf, entry, layout)
   M.opening = true
   local ok_open, res_or_err = pcall(function()
-    opts = opts or {}
     local effective_layout = layout or 'vertical'
-
-    if effective_layout == 'vertical' and opts.allow_current_if_empty ~= false and M.is_empty_single_window() then
-      effective_layout = 'current'
-    end
 
     local win
     if effective_layout == 'float' then
@@ -353,7 +321,7 @@ function M.rotate(win, entry)
   local next_layout = next_map[cur_layout] or 'vertical'
 
   M.hide_win(win, entry)
-  return M.open_buf(entry.buf, entry, next_layout, { allow_current_if_empty = false })
+  return M.open_buf(entry.buf, entry, next_layout)
 end
 
 ---@param entry MyTermEntry

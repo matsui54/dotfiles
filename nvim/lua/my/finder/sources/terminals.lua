@@ -116,9 +116,9 @@ function M.new()
     on_select = function(targets, cmd, _ctx)
       local open_opts
       if cmd == 'vsplit' then
-        open_opts = { layout = 'vertical', force_new_win = true, allow_current_if_empty = false }
+        open_opts = { layout = 'vertical', force_new_win = true }
       elseif cmd == 'split' then
-        open_opts = { layout = 'horizontal', force_new_win = true, allow_current_if_empty = false }
+        open_opts = { layout = 'horizontal', force_new_win = true }
       elseif cmd == 'tabedit' then
         open_opts = { layout = 'tab' }
       else

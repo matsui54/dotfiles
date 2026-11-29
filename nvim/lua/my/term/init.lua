@@ -120,7 +120,7 @@ local function reapply_term_win_opts(win)
   return true
 end
 
----@param opts? { cmd?: string|string[], name?: string, cmd_key?: string, cwd?: string, env?: table<string, string>, layout?: string, auto_close?: boolean, allow_current_if_empty?: boolean }
+---@param opts? { cmd?: string|string[], name?: string, cmd_key?: string, cwd?: string, env?: table<string, string>, layout?: string, auto_close?: boolean }
 ---@return MyTermEntry|nil
 function M.create(opts)
   M.setup()
@@ -145,9 +145,7 @@ function M.create(opts)
     last_layout = (layout == 'current') and 'vertical' or layout,
   })
 
-  local win = window.open_buf(buf, entry, layout, {
-    allow_current_if_empty = opts.allow_current_if_empty,
-  })
+  local win = window.open_buf(buf, entry, layout)
 
   local job_opts = {
     term = true,
@@ -251,7 +249,7 @@ function M.toggle(layout, opts)
   end
 
   if cur and vim.api.nvim_buf_is_valid(cur.buf) then
-    window.open_buf(cur.buf, cur, layout, opts)
+    window.open_buf(cur.buf, cur, layout)
     store.touch(cur.id)
     restore_mode(cur)
   else
@@ -270,7 +268,7 @@ function M.new(opts)
 end
 
 ---@param id integer
----@param opts? { layout?: string, force_new_win?: boolean, allow_current_if_empty?: boolean }
+---@param opts? { layout?: string, force_new_win?: boolean }
 ---@return integer|nil win
 function M.open(id, opts)
   M.setup()
@@ -296,9 +294,7 @@ function M.open(id, opts)
     layout = entry.last_layout or M.config.default_layout
   end
 
-  local win = window.open_buf(entry.buf, entry, layout, {
-    allow_current_if_empty = opts.allow_current_if_empty,
-  })
+  local win = window.open_buf(entry.buf, entry, layout)
   store.touch(entry.id)
   restore_mode(entry)
   return win
@@ -335,9 +331,7 @@ function M.toggle_cmd(opts)
     end
 
     exit_terminal_mode_if_needed(store.get_by_buf(0))
-    window.open_buf(existing.buf, existing, opts.layout or existing.last_layout or 'float', {
-      allow_current_if_empty = false,
-    })
+    window.open_buf(existing.buf, existing, opts.layout or existing.last_layout or 'float')
     store.touch(existing.id, { set_current = false })
     restore_mode(existing)
     return existing
@@ -352,7 +346,6 @@ function M.toggle_cmd(opts)
     env = opts.env,
     layout = opts.layout or 'float',
     auto_close = opts.auto_close,
-    allow_current_if_empty = false,
   })
 end
 
@@ -380,7 +373,6 @@ function M.send(text, opts)
   if not entry or not entry.running then
     entry = M.create({
       layout = opts.layout or M.config.default_layout,
-      allow_current_if_empty = false,
     })
     if not entry then
       return
@@ -392,9 +384,7 @@ function M.send(text, opts)
     local cur_tab = vim.api.nvim_get_current_tabpage()
     local wins = store.find_wins_in_tab(entry.buf, cur_tab)
     if #wins == 0 then
-      window.open_buf(entry.buf, entry, opts.layout or entry.last_layout or M.config.default_layout, {
-        allow_current_if_empty = false,
-      })
+      window.open_buf(entry.buf, entry, opts.layout or entry.last_layout or M.config.default_layout)
       if vim.api.nvim_win_is_valid(origin_win) then
         pcall(vim.api.nvim_set_current_win, origin_win)
       end
