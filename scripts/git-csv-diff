@@ -16,14 +16,17 @@ Features:
 """
 
 import argparse
+import bisect
 from collections import Counter
 import csv
 from dataclasses import dataclass
 import difflib
+import io
 import os
 from pathlib import Path
+import re
 import sys
-from typing import List, Optional, Sequence, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 import unicodedata
 
 RESET = "\033[0m"
@@ -53,13 +56,22 @@ def excel_to_col(letters: str) -> int:
     return n - 1
 
 
+_EAW = unicodedata.east_asian_width
+_WIDE_EAW = ("W", "F")
+_NON_FAST_WIDE_RE = re.compile(
+    r"[^\x00-\x7f\u3000-\u303e\u3041-\u3096\u3099-\u30ff\u3400-\u9fff\uff01-\uff60\uffe0-\uffe6]"
+)
+
+
 def display_width(text: str) -> int:
     """Calculate terminal display width considering East Asian Wide characters."""
-    w = 0
+    if text.isascii():
+        return len(text)
+    if _NON_FAST_WIDE_RE.search(text) is None:
+        return 2 * len(text) - len(text.encode("ascii", "ignore"))
+    w = len(text)
     for ch in text:
-        if unicodedata.east_asian_width(ch) in ("W", "F"):
-            w += 2
-        else:
+        if ord(ch) > 127 and _EAW(ch) in _WIDE_EAW:
             w += 1
     return w
 
@@ -74,20 +86,27 @@ def read_csv_rows(path: str) -> List[List[str]]:
         return []
 
     raw = Path(path).read_bytes()
-    text = None
-    for enc in ("utf-8-sig", "cp932", "utf-8"):
-        try:
-            text = raw.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    if text is None:
+    try:
+        text = raw.decode("utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8")
+    except UnicodeDecodeError:
         text = raw.decode("cp932", errors="replace")
 
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").splitlines(keepends=True)
-    rows: List[List[str]] = []
-    for row in csv.reader(lines):
-        rows.append([cell.replace("\n", "\\n") for cell in row])
+    if "\r" in text:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if not text:
+        return []
+
+    if '"' not in text:
+        body = text[:-1] if text.endswith("\n") else text
+        return [ln.split(",") if ln else [] for ln in body.split("\n")]
+
+    rows = list(csv.reader(io.StringIO(text, newline="")))
+    expected_lines = text.count("\n") + (0 if text.endswith("\n") else 1)
+    if len(rows) < expected_lines:
+        rows = [
+            [cell.replace("\n", "\\n") if "\n" in cell else cell for cell in row]
+            for row in rows
+        ]
     return rows
 
 
@@ -482,17 +501,200 @@ def resolve_key_cols(key_spec: str, aligned_cols: List[AlignedCol]) -> List[int]
     return cols
 
 
+def _patience_lis(pairs: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
+    """Find Longest Increasing Subsequence by second element in O(K log K)."""
+    if not pairs:
+        return []
+    pile_tails: List[int] = []
+    pile_indices: List[int] = []
+    prev: List[int] = [-1] * len(pairs)
+
+    for idx, (_, b_idx) in enumerate(pairs):
+        pos = bisect.bisect_left(pile_tails, b_idx)
+        if pos == len(pile_tails):
+            pile_tails.append(b_idx)
+            pile_indices.append(idx)
+        else:
+            pile_tails[pos] = b_idx
+            pile_indices[pos] = idx
+        if pos > 0:
+            prev[idx] = pile_indices[pos - 1]
+
+    lis: List[Tuple[int, int]] = []
+    cur = pile_indices[-1]
+    while cur != -1:
+        lis.append(pairs[cur])
+        cur = prev[cur]
+    lis.reverse()
+    return lis
+
+
+def align_sequence(
+    a: Sequence, b: Sequence
+) -> List[Tuple[str, int, int, int, int]]:
+    """
+    Align two sequences in O(N log N) using patience anchors with fallback,
+    returning difflib-compatible opcodes ('equal'|'replace'|'delete'|'insert', i1, i2, j1, j2).
+    """
+    stack: List[Tuple[int, int, int, int]] = [(0, len(a), 0, len(b))]
+    matches: List[Tuple[int, int, int]] = []
+
+    while stack:
+        alo, ahi, blo, bhi = stack.pop()
+
+        prefix = 0
+        max_pref = min(ahi - alo, bhi - blo)
+        while prefix < max_pref and a[alo + prefix] == b[blo + prefix]:
+            prefix += 1
+        if prefix:
+            matches.append((alo, blo, prefix))
+            alo += prefix
+            blo += prefix
+
+        suffix = 0
+        max_suf = min(ahi - alo, bhi - blo)
+        while suffix < max_suf and a[ahi - 1 - suffix] == b[bhi - 1 - suffix]:
+            suffix += 1
+        if suffix:
+            matches.append((ahi - suffix, bhi - suffix, suffix))
+            ahi -= suffix
+            bhi -= suffix
+
+        if alo >= ahi or blo >= bhi:
+            continue
+
+        a_pos: Dict[object, int] = {}
+        for i in range(alo, ahi):
+            item = a[i]
+            a_pos[item] = -1 if item in a_pos else i
+
+        b_pos: Dict[object, int] = {}
+        for j in range(blo, bhi):
+            item = b[j]
+            b_pos[item] = -1 if item in b_pos else j
+
+        pairs = [
+            (i, b_pos[item])
+            for item, i in a_pos.items()
+            if i >= 0 and b_pos.get(item, -1) >= 0
+        ]
+
+        if pairs:
+            anchors = _patience_lis(pairs)
+            cur_a = alo
+            cur_b = blo
+            sub_gaps: List[Tuple[int, int, int, int]] = []
+            for ai, bj in anchors:
+                if ai < cur_a or bj < cur_b:
+                    continue
+                left = 0
+                while (
+                    ai - left > cur_a
+                    and bj - left > cur_b
+                    and a[ai - 1 - left] == b[bj - 1 - left]
+                ):
+                    left += 1
+                right = 1
+                while (
+                    ai + right < ahi
+                    and bj + right < bhi
+                    and a[ai + right] == b[bj + right]
+                ):
+                    right += 1
+                start_a = ai - left
+                start_b = bj - left
+                size = left + right
+                if start_a > cur_a or start_b > cur_b:
+                    sub_gaps.append((cur_a, start_a, cur_b, start_b))
+                matches.append((start_a, start_b, size))
+                cur_a = start_a + size
+                cur_b = start_b + size
+            if cur_a < ahi or cur_b < bhi:
+                sub_gaps.append((cur_a, ahi, cur_b, bhi))
+            for g in reversed(sub_gaps):
+                stack.append(g)
+            continue
+
+        if a_pos.keys().isdisjoint(b_pos.keys()):
+            continue
+
+        if (ahi - alo) * (bhi - blo) <= 100_000:
+            sm = difflib.SequenceMatcher(None, a[alo:ahi], b[blo:bhi], autojunk=False)
+            for bi, bj, bsize in sm.get_matching_blocks()[:-1]:
+                if bsize > 0:
+                    matches.append((alo + bi, blo + bj, bsize))
+            continue
+
+        a_occ: Dict[object, int] = {}
+        b_occ: Dict[object, int] = {}
+        a_idx_map: Dict[Tuple[object, int], int] = {}
+        for i in range(alo, ahi):
+            item = a[i]
+            cnt = a_occ.get(item, 0)
+            a_occ[item] = cnt + 1
+            a_idx_map[(item, cnt)] = i
+
+        occ_pairs: List[Tuple[int, int]] = []
+        for j in range(blo, bhi):
+            item = b[j]
+            cnt = b_occ.get(item, 0)
+            b_occ[item] = cnt + 1
+            ai = a_idx_map.get((item, cnt))
+            if ai is not None:
+                occ_pairs.append((ai, j))
+        occ_pairs.sort()
+        for ai, bj in _patience_lis(occ_pairs):
+            matches.append((ai, bj, 1))
+
+    matches.sort()
+    merged: List[Tuple[int, int, int]] = []
+    for mi, mj, msize in matches:
+        if msize <= 0:
+            continue
+        if merged:
+            pi, pj, psize = merged[-1]
+            if pi + psize == mi and pj + psize == mj:
+                merged[-1] = (pi, pj, psize + msize)
+                continue
+        merged.append((mi, mj, msize))
+    merged.append((len(a), len(b), 0))
+
+    opcodes: List[Tuple[str, int, int, int, int]] = []
+    i = j = 0
+    for ai, bj, size in merged:
+        tag = ""
+        if i < ai and j < bj:
+            tag = "replace"
+        elif i < ai:
+            tag = "delete"
+        elif j < bj:
+            tag = "insert"
+        if tag:
+            opcodes.append((tag, i, ai, j, bj))
+        i, j = ai + size, bj + size
+        if size:
+            opcodes.append(("equal", ai, i, bj, j))
+    return opcodes
+
+
 def align_and_find_changed_cols(
     old_data: List[List[str]],
     new_data: List[List[str]],
     aligned_cols: List[AlignedCol],
     key_cols: List[int],
+    old_num_cols: Optional[int] = None,
+    new_num_cols: Optional[int] = None,
 ) -> Tuple[List[Tuple[str, Optional[int], Optional[int]]], Set[int]]:
     """
     Align rows using key_cols (or common columns / full row if key is unavailable) and return:
     - list of (op, old_row_idx, new_row_idx) where op is 'equal', 'modify', 'delete', 'insert'
     - set of aligned_cols indices that changed in 'modify' rows or column structure changes
     """
+    if old_num_cols is None:
+        old_num_cols = max((c.old_idx for c in aligned_cols if c.old_idx is not None), default=-1) + 1
+    if new_num_cols is None:
+        new_num_cols = max((c.new_idx for c in aligned_cols if c.new_idx is not None), default=-1) + 1
+
     row_key_cols = [
         c
         for c in key_cols
@@ -503,38 +705,162 @@ def align_and_find_changed_cols(
         for c, col in enumerate(aligned_cols)
         if col.old_idx is not None and col.new_idx is not None
     ]
+    insert_new_idxs = [
+        col.new_idx
+        for col in aligned_cols
+        if col.old_idx is None and col.new_idx is not None
+    ]
+    delete_old_idxs = [
+        col.old_idx
+        for col in aligned_cols
+        if col.new_idx is None and col.old_idx is not None
+    ]
 
-    def make_old_key(row: List[str]) -> Tuple[str, ...]:
-        if row_key_cols:
-            return tuple(get_cell(row, aligned_cols[c].old_idx) for c in row_key_cols)
-        if common_cols:
-            return tuple(get_cell(row, aligned_cols[c].old_idx) for c in common_cols)
-        return tuple(row)
+    common_runs: List[Tuple[int, int, int, int]] = []
+    for col in aligned_cols:
+        if col.old_idx is not None and col.new_idx is not None:
+            oi = col.old_idx
+            ni = col.new_idx
+            if common_runs and common_runs[-1][1] == oi and common_runs[-1][3] == ni:
+                os_idx, _, ns_idx, _ = common_runs[-1]
+                common_runs[-1] = (os_idx, oi + 1, ns_idx, ni + 1)
+            else:
+                common_runs.append((oi, oi + 1, ni, ni + 1))
 
-    def make_new_key(row: List[str]) -> Tuple[str, ...]:
-        if row_key_cols:
-            return tuple(get_cell(row, aligned_cols[c].new_idx) for c in row_key_cols)
-        if common_cols:
-            return tuple(get_cell(row, aligned_cols[c].new_idx) for c in common_cols)
-        return tuple(row)
+    n_aligned = len(aligned_cols)
+    is_identity_cols = (
+        not insert_new_idxs
+        and not delete_old_idxs
+        and len(common_runs) == 1
+        and common_runs[0] == (0, n_aligned, 0, n_aligned)
+        and old_num_cols == n_aligned
+        and new_num_cols == n_aligned
+    )
+    col_pairs: List[Tuple[int, Optional[int], Optional[int]]] = [
+        (c, col.old_idx, col.new_idx) for c, col in enumerate(aligned_cols)
+    ]
 
-    old_keys = [make_old_key(r) for r in old_data]
-    new_keys = [make_new_key(r) for r in new_data]
+    old_keys: List[object]
+    new_keys: List[object]
+    if len(row_key_cols) == 1:
+        rk = aligned_cols[row_key_cols[0]]
+        ok_idx = rk.old_idx
+        nk_idx = rk.new_idx
+        assert ok_idx is not None and nk_idx is not None
+        old_keys = [r[ok_idx] if ok_idx < len(r) else "" for r in old_data]
+        new_keys = [r[nk_idx] if nk_idx < len(r) else "" for r in new_data]
+    elif row_key_cols:
+        ok_idxs = [aligned_cols[c].old_idx for c in row_key_cols]
+        nk_idxs = [aligned_cols[c].new_idx for c in row_key_cols]
+        old_keys = [
+            tuple(r[idx] if idx is not None and idx < len(r) else "" for idx in ok_idxs)
+            for r in old_data
+        ]
+        new_keys = [
+            tuple(r[idx] if idx is not None and idx < len(r) else "" for idx in nk_idxs)
+            for r in new_data
+        ]
+    elif common_cols:
+        oc_idxs = [aligned_cols[c].old_idx for c in common_cols]
+        nc_idxs = [aligned_cols[c].new_idx for c in common_cols]
+        old_keys = [
+            tuple(r[idx] if idx is not None and idx < len(r) else "" for idx in oc_idxs)
+            for r in old_data
+        ]
+        new_keys = [
+            tuple(r[idx] if idx is not None and idx < len(r) else "" for idx in nc_idxs)
+            for r in new_data
+        ]
+    else:
+        old_keys = [tuple(r) for r in old_data]
+        new_keys = [tuple(r) for r in new_data]
 
-    matcher = difflib.SequenceMatcher(None, old_keys, new_keys, autojunk=False)
+    has_dup_keys = bool(
+        row_key_cols
+        and old_data
+        and new_data
+        and (len(set(old_keys)) < len(old_keys) or len(set(new_keys)) < len(new_keys))
+    )
+    if has_dup_keys:
+        key_counts_old = Counter(old_keys)
+        key_counts_new = Counter(new_keys)
+        dup_keys = {k for k, cnt in key_counts_old.items() if cnt > 1} | {
+            k for k, cnt in key_counts_new.items() if cnt > 1
+        }
+        old_runs = [(os_idx, oe_idx) for os_idx, oe_idx, _, _ in common_runs]
+        new_runs = [(ns_idx, ne_idx) for _, _, ns_idx, ne_idx in common_runs]
+        old_common_idxs = [aligned_cols[c].old_idx for c in common_cols]
+        new_common_idxs = [aligned_cols[c].new_idx for c in common_cols]
+
+        def make_common_sig(
+            row: List[str],
+            num_cols: int,
+            runs: List[Tuple[int, int]],
+            fallback_idxs: List[Optional[int]],
+        ) -> Tuple[object, ...]:
+            if is_identity_cols and len(row) == num_cols:
+                return tuple(row)
+            if len(row) == num_cols and len(runs) == 1:
+                s, e = runs[0]
+                return tuple(row[s:e])
+            if len(row) == num_cols and runs:
+                return tuple(tuple(row[s:e]) for s, e in runs)
+            return tuple(
+                row[idx] if idx is not None and idx < len(row) else ""
+                for idx in fallback_idxs
+            )
+
+        old_tokens = [
+            (0, k)
+            if k not in dup_keys
+            else (1, k, make_common_sig(r, old_num_cols, old_runs, old_common_idxs))
+            for k, r in zip(old_keys, old_data)
+        ]
+        new_tokens = [
+            (0, k)
+            if k not in dup_keys
+            else (1, k, make_common_sig(r, new_num_cols, new_runs, new_common_idxs))
+            for k, r in zip(new_keys, new_data)
+        ]
+
+        opcodes: List[Tuple[str, int, int, int, int]] = []
+        for tag, i1, i2, j1, j2 in align_sequence(old_tokens, new_tokens):
+            if tag == "replace":
+                for sub_tag, si1, si2, sj1, sj2 in align_sequence(
+                    old_keys[i1:i2], new_keys[j1:j2]
+                ):
+                    opcodes.append((sub_tag, i1 + si1, i1 + si2, j1 + sj1, j1 + sj2))
+            else:
+                opcodes.append((tag, i1, i2, j1, j2))
+    else:
+        opcodes = align_sequence(old_keys, new_keys)
+
     ops: List[Tuple[str, Optional[int], Optional[int]]] = []
     changed_cols: Set[int] = {
         c for c, col in enumerate(aligned_cols) if col.kind != "equal"
     }
 
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+    for tag, i1, i2, j1, j2 in opcodes:
         if tag == "equal":
             for oi, ni in zip(range(i1, i2), range(j1, j2)):
                 orow, nrow = old_data[oi], new_data[ni]
+                if is_identity_cols and orow == nrow:
+                    ops.append(("equal", oi, ni))
+                    continue
+                if len(orow) == old_num_cols and len(nrow) == new_num_cols:
+                    if (
+                        (not insert_new_idxs or all(not nrow[idx] for idx in insert_new_idxs))
+                        and (not delete_old_idxs or all(not orow[idx] for idx in delete_old_idxs))
+                        and all(orow[os_idx:oe_idx] == nrow[ns_idx:ne_idx] for os_idx, oe_idx, ns_idx, ne_idx in common_runs)
+                    ):
+                        ops.append(("equal", oi, ni))
+                        continue
                 row_changed = False
-                for c, col in enumerate(aligned_cols):
-                    ov = get_cell(orow, col.old_idx)
-                    nv = get_cell(nrow, col.new_idx)
+                len_o = len(orow)
+                len_n = len(nrow)
+                for c, oi_col, ni_col in col_pairs:
+                    ov = orow[oi_col] if oi_col is not None and oi_col < len_o else ""
+                    nv = nrow[ni_col] if ni_col is not None and ni_col < len_n else ""
                     if ov != nv:
                         row_changed = True
                         changed_cols.add(c)
@@ -548,9 +874,11 @@ def align_and_find_changed_cols(
                 oi, ni = i1 + k, j1 + k
                 orow, nrow = old_data[oi], new_data[ni]
                 ops.append(("modify", oi, ni))
-                for c, col in enumerate(aligned_cols):
-                    ov = get_cell(orow, col.old_idx)
-                    nv = get_cell(nrow, col.new_idx)
+                len_o = len(orow)
+                len_n = len(nrow)
+                for c, oi_col, ni_col in col_pairs:
+                    ov = orow[oi_col] if oi_col is not None and oi_col < len_o else ""
+                    nv = nrow[ni_col] if ni_col is not None and ni_col < len_n else ""
                     if ov != nv:
                         changed_cols.add(c)
             for oi in range(i1 + common, i2):
@@ -649,125 +977,197 @@ def render_table(
         return
 
     keep_ops: Set[int] = set()
+    n_ops = len(ops)
     for idx in changed_indices:
-        for c in range(max(0, idx - context), min(len(ops), idx + context + 1)):
+        for c in range(max(0, idx - context), min(n_ops, idx + context + 1)):
             keep_ops.add(c)
 
     header_plain = ["@@", "Row"]
     header_colors = [f"{BOLD}{CYAN}", f"{BOLD}{CYAN}"]
+    plan_specs: List[Optional[Tuple[str, Optional[int], Optional[int]]]] = []
     for c in col_plan:
         if c is None:
             header_plain.append("...")
             header_colors.append(f"{BOLD}{CYAN}")
+            plan_specs.append(None)
         else:
             col = aligned_cols[c]
             header_plain.append(format_col_header(col, is_whole_file_diff))
             header_colors.append(col_header_color(col, is_whole_file_diff))
+            plan_specs.append((col.kind, col.old_idx, col.new_idx))
 
-    table_rows: List[Tuple[str, List[str], List[str]]] = []
+    dw_fn = display_width
+    width_cache: Dict[str, int] = {}
+
+    def cell_w(text: str) -> int:
+        if text.isascii():
+            return len(text)
+        w = width_cache.get(text)
+        if w is None:
+            w = dw_fn(text)
+            if len(width_cache) < 65536:
+                width_cache[text] = w
+        return w
+
+    col_widths = [dw_fn(h) for h in header_plain]
+    n_display = len(header_plain)
+    dots_widths = [3] * n_display
+    dots_colored = [f"{DIM}...{RESET}"] * n_display
+    has_dots = False
+
+    table_rows: List[Tuple[List[int], List[str]]] = []
     last_idx = -1
 
     for idx in sorted(keep_ops):
         if last_idx != -1 and idx > last_idx + 1:
-            dots = ["..." for _ in header_plain]
-            table_rows.append(("dots", dots, [f"{DIM}...{RESET}" for _ in header_plain]))
+            table_rows.append((dots_widths, dots_colored))
+            has_dots = True
         last_idx = idx
 
         op, oi, ni = ops[idx]
         orow = old_data[oi] if oi is not None else []
         nrow = new_data[ni] if ni is not None else []
+        len_o = len(orow)
+        len_n = len(nrow)
 
         if op == "equal":
             rnum = str((ni if ni is not None else 0) + header_count + 1)
-            plain = ["", rnum]
+            rnum_w = len(rnum)
+            if rnum_w > col_widths[1]:
+                col_widths[1] = rnum_w
+            rw = [0, rnum_w]
             colored = ["", f"{DIM}{rnum}{RESET}"]
-            for c in col_plan:
-                if c is None:
-                    plain.append("...")
+            for col_i, spec in enumerate(plan_specs, start=2):
+                if spec is None:
+                    rw.append(3)
+                    if 3 > col_widths[col_i]:
+                        col_widths[col_i] = 3
                     colored.append(f"{DIM}...{RESET}")
                 else:
-                    val = get_cell(nrow, aligned_cols[c].new_idx)
-                    plain.append(val)
+                    _, _, ni_col = spec
+                    val = nrow[ni_col] if ni_col is not None and ni_col < len_n else ""
+                    w = len(val) if val.isascii() else cell_w(val)
+                    rw.append(w)
+                    if w > col_widths[col_i]:
+                        col_widths[col_i] = w
                     colored.append(val)
-            table_rows.append((op, plain, colored))
+            table_rows.append((rw, colored))
 
         elif op == "modify":
             rnum_old = (oi if oi is not None else 0) + header_count + 1
             rnum_new = (ni if ni is not None else 0) + header_count + 1
             rnum = str(rnum_new) if rnum_old == rnum_new else f"{rnum_old}->{rnum_new}"
-            plain = ["->", rnum]
+            rnum_w = len(rnum)
+            if 2 > col_widths[0]:
+                col_widths[0] = 2
+            if rnum_w > col_widths[1]:
+                col_widths[1] = rnum_w
+            rw = [2, rnum_w]
             colored = [f"{YELLOW}{BOLD}->{RESET}", f"{CYAN}{rnum}{RESET}"]
-            for c in col_plan:
-                if c is None:
-                    plain.append("...")
+            for col_i, spec in enumerate(plan_specs, start=2):
+                if spec is None:
+                    rw.append(3)
+                    if 3 > col_widths[col_i]:
+                        col_widths[col_i] = 3
                     colored.append(f"{DIM}...{RESET}")
                 else:
-                    col = aligned_cols[c]
-                    ov = get_cell(orow, col.old_idx)
-                    nv = get_cell(nrow, col.new_idx)
-                    if col.kind == "insert":
-                        plain.append(nv)
-                        colored.append(f"{GREEN}{nv}{RESET}" if nv else "")
-                    elif col.kind == "delete":
-                        plain.append(ov)
-                        colored.append(f"{RED}{ov}{RESET}" if ov else "")
+                    kind, oi_col, ni_col = spec
+                    ov = orow[oi_col] if oi_col is not None and oi_col < len_o else ""
+                    nv = nrow[ni_col] if ni_col is not None and ni_col < len_n else ""
+                    if kind == "insert":
+                        w = len(nv) if nv.isascii() else cell_w(nv)
+                        c_cell = f"{GREEN}{nv}{RESET}" if nv else ""
+                    elif kind == "delete":
+                        w = len(ov) if ov.isascii() else cell_w(ov)
+                        c_cell = f"{RED}{ov}{RESET}" if ov else ""
                     elif ov == nv:
-                        plain.append(nv)
-                        colored.append(nv)
+                        w = len(nv) if nv.isascii() else cell_w(nv)
+                        c_cell = nv
                     else:
-                        p_cell = f"{ov} -> {nv}"
+                        ow = len(ov) if ov.isascii() else cell_w(ov)
+                        nw = len(nv) if nv.isascii() else cell_w(nv)
+                        w = ow + 4 + nw
                         c_cell = f"{RED}{ov}{RESET} {YELLOW}->{RESET} {GREEN}{nv}{RESET}"
-                        plain.append(p_cell)
-                        colored.append(c_cell)
-            table_rows.append((op, plain, colored))
+                    rw.append(w)
+                    if w > col_widths[col_i]:
+                        col_widths[col_i] = w
+                    colored.append(c_cell)
+            table_rows.append((rw, colored))
 
         elif op == "delete":
-            rnum = str((oi if oi is not None else 0) + header_count + 1)
-            plain = ["---", f"-{rnum}"]
-            colored = [f"{RED}{BOLD}---{RESET}", f"{RED}-{rnum}{RESET}"]
-            for c in col_plan:
-                if c is None:
-                    plain.append("...")
+            rnum = f"-{(oi if oi is not None else 0) + header_count + 1}"
+            rnum_w = len(rnum)
+            if 3 > col_widths[0]:
+                col_widths[0] = 3
+            if rnum_w > col_widths[1]:
+                col_widths[1] = rnum_w
+            rw = [3, rnum_w]
+            colored = [f"{RED}{BOLD}---{RESET}", f"{RED}{rnum}{RESET}"]
+            for col_i, spec in enumerate(plan_specs, start=2):
+                if spec is None:
+                    rw.append(3)
+                    if 3 > col_widths[col_i]:
+                        col_widths[col_i] = 3
                     colored.append(f"{DIM}...{RESET}")
                 else:
-                    val = get_cell(orow, aligned_cols[c].old_idx)
-                    plain.append(val)
+                    _, oi_col, _ = spec
+                    val = orow[oi_col] if oi_col is not None and oi_col < len_o else ""
+                    w = len(val) if val.isascii() else cell_w(val)
+                    rw.append(w)
+                    if w > col_widths[col_i]:
+                        col_widths[col_i] = w
                     colored.append(f"{RED}{val}{RESET}" if val else "")
-            table_rows.append((op, plain, colored))
+            table_rows.append((rw, colored))
 
         elif op == "insert":
-            rnum = str((ni if ni is not None else 0) + header_count + 1)
-            plain = ["+++", f"+{rnum}"]
-            colored = [f"{GREEN}{BOLD}+++{RESET}", f"{GREEN}+{rnum}{RESET}"]
-            for c in col_plan:
-                if c is None:
-                    plain.append("...")
+            rnum = f"+{(ni if ni is not None else 0) + header_count + 1}"
+            rnum_w = len(rnum)
+            if 3 > col_widths[0]:
+                col_widths[0] = 3
+            if rnum_w > col_widths[1]:
+                col_widths[1] = rnum_w
+            rw = [3, rnum_w]
+            colored = [f"{GREEN}{BOLD}+++{RESET}", f"{GREEN}{rnum}{RESET}"]
+            for col_i, spec in enumerate(plan_specs, start=2):
+                if spec is None:
+                    rw.append(3)
+                    if 3 > col_widths[col_i]:
+                        col_widths[col_i] = 3
                     colored.append(f"{DIM}...{RESET}")
                 else:
-                    val = get_cell(nrow, aligned_cols[c].new_idx)
-                    plain.append(val)
+                    _, _, ni_col = spec
+                    val = nrow[ni_col] if ni_col is not None and ni_col < len_n else ""
+                    w = len(val) if val.isascii() else cell_w(val)
+                    rw.append(w)
+                    if w > col_widths[col_i]:
+                        col_widths[col_i] = w
                     colored.append(f"{GREEN}{val}{RESET}" if val else "")
-            table_rows.append((op, plain, colored))
+            table_rows.append((rw, colored))
 
-    col_widths = [display_width(h) for h in header_plain]
-    for _, plain, _ in table_rows:
-        for i, cell in enumerate(plain):
-            col_widths[i] = max(col_widths[i], display_width(cell))
+    if has_dots:
+        col_widths = [max(w, 3) for w in col_widths]
 
     header_cells = [
         f"{header_colors[i]}{pad_right(h, col_widths[i])}{RESET}"
         for i, h in enumerate(header_plain)
     ]
-    print(" | ".join(header_cells))
-    sep_cells = ["-" * col_widths[i] for i in range(len(header_plain))]
-    print(f"{DIM}" + "-+-".join(sep_cells) + f"{RESET}")
-
-    for _, plain, colored in table_rows:
-        rendered_cells: List[str] = []
-        for i, (p_cell, c_cell) in enumerate(zip(plain, colored)):
-            pad_len = max(0, col_widths[i] - display_width(p_cell))
-            rendered_cells.append(c_cell + (" " * pad_len))
-        print(" | ".join(rendered_cells))
+    sep_cells = ["-" * w for w in col_widths]
+    out_lines: List[str] = [
+        " | ".join(header_cells),
+        f"{DIM}" + "-+-".join(sep_cells) + f"{RESET}",
+    ]
+    for rw, colored in table_rows:
+        out_lines.append(
+            " | ".join(
+                c_cell + (" " * (col_widths[i] - w))
+                for i, (w, c_cell) in enumerate(zip(rw, colored))
+            )
+        )
+        if len(out_lines) >= 2000:
+            sys.stdout.write("\n".join(out_lines) + "\n")
+            out_lines.clear()
+    if out_lines:
+        sys.stdout.write("\n".join(out_lines) + "\n")
 
 
 def parse_args(argv: Sequence[str]) -> Tuple[argparse.Namespace, str, str, str]:
@@ -864,7 +1264,7 @@ def main() -> None:
     aligned_cols = align_columns(old_names, new_names, old_data, new_data)
     key_cols = resolve_key_cols(args.keys, aligned_cols)
     ops, changed_cols = align_and_find_changed_cols(
-        old_data, new_data, aligned_cols, key_cols
+        old_data, new_data, aligned_cols, key_cols, old_num_cols, new_num_cols
     )
     col_plan = build_column_plan(len(aligned_cols), key_cols, changed_cols)
 
