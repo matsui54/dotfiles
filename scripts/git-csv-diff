@@ -8,13 +8,17 @@ Features:
 - Normalizes CRLF and in-cell newlines so each record stays on a single table line
 - Supports multi-row headers (e.g., 2 or 3 header rows with Excel merged cells via forward-fill)
 - Prefixes headers with Excel column letters (A, B, ..., Z, AA, AB...)
+- Aligns columns across diffs to detect inserted, deleted, renamed, and moved columns
+  without cascading false diffs across shifted columns
 - Pins user-specified key columns (CSV_KEYS="A,B" or "1,2" or "ID,案件名") on the left
 - Collapses unchanged columns into "..." so both cell updates (->) and added/deleted rows (+++/---)
   remain compact on a single horizontal line
 """
 
 import argparse
+from collections import Counter
 import csv
+from dataclasses import dataclass
 import difflib
 import os
 from pathlib import Path
@@ -87,14 +91,82 @@ def read_csv_rows(path: str) -> List[List[str]]:
     return rows
 
 
-def build_headers(header_rows: List[List[str]], max_cols: int, ffill: bool = True) -> List[str]:
-    """Merge multi-row headers into a single row with Excel column letters."""
+@dataclass(frozen=True)
+class AlignedCol:
+    kind: str  # "equal", "rename", "insert", "delete", "move"
+    old_idx: Optional[int]
+    new_idx: Optional[int]
+    old_name: str
+    new_name: str
+
+
+def col_display_name(name: str, idx: int) -> str:
+    return name if name else f"Col_{idx + 1}"
+
+
+def get_cell(row: List[str], idx: Optional[int]) -> str:
+    return row[idx] if idx is not None and idx < len(row) else ""
+
+
+def format_col_header(col: AlignedCol, is_whole_file_diff: bool = False) -> str:
+    if is_whole_file_diff:
+        if col.new_idx is not None:
+            idx, name = col.new_idx, col.new_name
+        else:
+            assert col.old_idx is not None
+            idx, name = col.old_idx, col.old_name
+        return f"{col_to_excel(idx)}:{col_display_name(name, idx)}"
+
+    if col.kind == "insert":
+        assert col.new_idx is not None
+        return f"+{col_to_excel(col.new_idx)}:{col_display_name(col.new_name, col.new_idx)}"
+    if col.kind == "delete":
+        assert col.old_idx is not None
+        return f"-{col_to_excel(col.old_idx)}:{col_display_name(col.old_name, col.old_idx)}"
+    if col.kind == "rename":
+        assert col.old_idx is not None and col.new_idx is not None
+        pos = (
+            col_to_excel(col.new_idx)
+            if col.old_idx == col.new_idx
+            else f"{col_to_excel(col.old_idx)}->{col_to_excel(col.new_idx)}"
+        )
+        old_d = col_display_name(col.old_name, col.old_idx)
+        new_d = col_display_name(col.new_name, col.new_idx)
+        return f"{pos}:{old_d}->{new_d}"
+    if col.kind == "move":
+        assert col.old_idx is not None and col.new_idx is not None
+        pos = f"{col_to_excel(col.old_idx)}->{col_to_excel(col.new_idx)}"
+        return f"~{pos}:{col_display_name(col.new_name, col.new_idx)}"
+
+    assert col.old_idx is not None and col.new_idx is not None
+    pos = (
+        col_to_excel(col.new_idx)
+        if col.old_idx == col.new_idx
+        else f"{col_to_excel(col.old_idx)}->{col_to_excel(col.new_idx)}"
+    )
+    return f"{pos}:{col_display_name(col.new_name, col.new_idx)}"
+
+
+def col_header_color(col: AlignedCol, is_whole_file_diff: bool = False) -> str:
+    if is_whole_file_diff or col.kind == "equal":
+        return f"{BOLD}{CYAN}"
+    if col.kind == "insert":
+        return f"{BOLD}{GREEN}"
+    if col.kind == "delete":
+        return f"{BOLD}{RED}"
+    return f"{BOLD}{YELLOW}"
+
+
+def build_header_names(
+    header_rows: List[List[str]], num_cols: int, ffill: bool = True
+) -> List[str]:
+    """Merge multi-row headers into semantic column names without Excel letter prefixes."""
     if not header_rows:
-        return [f"{col_to_excel(i)}({i + 1})" for i in range(max_cols)]
+        return [""] * num_cols
 
     normalized: List[List[str]] = []
     for r_idx, row in enumerate(header_rows):
-        padded = list(row) + [""] * max(0, max_cols - len(row))
+        padded = list(row[:num_cols]) + [""] * max(0, num_cols - len(row))
         # Forward-fill empty cells on upper header rows (for Excel merged header cells)
         if ffill and r_idx < len(header_rows) - 1:
             last_val = ""
@@ -105,98 +177,380 @@ def build_headers(header_rows: List[List[str]], max_cols: int, ffill: bool = Tru
                     padded[c_idx] = last_val
         normalized.append(padded)
 
-    headers: List[str] = []
-    for c_idx in range(max_cols):
+    names: List[str] = []
+    for c_idx in range(num_cols):
         parts: List[str] = []
         for r_idx in range(len(normalized)):
             val = normalized[r_idx][c_idx].strip().replace("\\n", " ")
             if val and (not parts or parts[-1] != val):
                 parts.append(val)
-        col_label = f"{col_to_excel(c_idx)}"
-        joined = "/".join(parts) if parts else f"Col_{c_idx + 1}"
-        headers.append(f"{col_label}:{joined}")
-    return headers
+        names.append("/".join(parts) if parts else "")
+    return names
 
 
-def resolve_key_cols(key_spec: str, headers: List[str]) -> List[int]:
-    """Resolve '1,2', 'A,B', or 'ID,案件名' into 0-based column indices."""
-    if not headers:
+def _sample_col_values(
+    data: List[List[str]], col_idx: int, max_samples: int = 200
+) -> Counter:
+    if not data:
+        return Counter()
+    step = max(1, len(data) // max_samples)
+    counts: Counter = Counter()
+    for row in data[::step][:max_samples]:
+        if col_idx < len(row):
+            val = row[col_idx]
+            if val != "":
+                counts[val] += 1
+    return counts
+
+
+def _align_replace_hunk(
+    old_indices: Sequence[int],
+    new_indices: Sequence[int],
+    old_names: List[str],
+    new_names: List[str],
+    old_data: List[List[str]],
+    new_data: List[List[str]],
+) -> List[AlignedCol]:
+    """Match renamed columns within a header replace hunk using data overlap and name similarity."""
+    m = len(old_indices)
+    n = len(new_indices)
+    if m * n > 2500:
+        return [
+            AlignedCol("delete", oi, None, old_names[oi], "") for oi in old_indices
+        ] + [
+            AlignedCol("insert", None, ni, "", new_names[ni]) for ni in new_indices
+        ]
+
+    old_counters = [_sample_col_values(old_data, oi) for oi in old_indices]
+    new_counters = [_sample_col_values(new_data, ni) for ni in new_indices]
+    old_totals = [sum(c.values()) for c in old_counters]
+    new_totals = [sum(c.values()) for c in new_counters]
+
+    scores: List[List[float]] = [[0.0] * n for _ in range(m)]
+    for a, oi in enumerate(old_indices):
+        oname = old_names[oi]
+        old_total = old_totals[a]
+        for b, ni in enumerate(new_indices):
+            nname = new_names[ni]
+            new_total = new_totals[b]
+            header_sim = (
+                difflib.SequenceMatcher(None, oname, nname).ratio()
+                if (oname and nname)
+                else 0.0
+            )
+            if old_total > 0 and new_total > 0:
+                overlap = sum((old_counters[a] & new_counters[b]).values())
+                data_sim = (2.0 * overlap) / (old_total + new_total)
+                if data_sim >= 0.3:
+                    score = data_sim + 0.25 * header_sim
+                elif m == 1 and n == 1 and header_sim >= 0.5:
+                    score = 0.2 * header_sim
+                else:
+                    score = 0.0
+            elif old_total == 0 and new_total == 0:
+                if m == 1 and n == 1:
+                    score = 0.5 + 0.5 * header_sim
+                elif header_sim >= 0.5:
+                    score = 0.5 * header_sim
+                else:
+                    score = 0.0
+            else:
+                if m == 1 and n == 1 and header_sim >= 0.5:
+                    score = 0.2 * header_sim
+                else:
+                    score = 0.0
+            scores[a][b] = score
+
+    dp: List[List[float]] = [[0.0] * (n + 1) for _ in range(m + 1)]
+    choice: List[List[str]] = [[""] * (n + 1) for _ in range(m + 1)]
+    for a in range(1, m + 1):
+        choice[a][0] = "del"
+    for b in range(1, n + 1):
+        choice[0][b] = "ins"
+
+    for a in range(1, m + 1):
+        for b in range(1, n + 1):
+            best = dp[a - 1][b]
+            best_op = "del"
+            if dp[a][b - 1] > best:
+                best = dp[a][b - 1]
+                best_op = "ins"
+            sc = scores[a - 1][b - 1]
+            if sc > 0.0 and dp[a - 1][b - 1] + sc > best:
+                best = dp[a - 1][b - 1] + sc
+                best_op = "match"
+            dp[a][b] = best
+            choice[a][b] = best_op
+
+    matched_pairs: List[Tuple[int, int]] = []
+    a, b = m, n
+    while a > 0 or b > 0:
+        op = choice[a][b]
+        if op == "match":
+            matched_pairs.append((a - 1, b - 1))
+            a -= 1
+            b -= 1
+        elif op == "del":
+            a -= 1
+        else:
+            b -= 1
+    matched_pairs.reverse()
+
+    result: List[AlignedCol] = []
+    cur_a = 0
+    cur_b = 0
+    for a, b in matched_pairs:
+        while cur_a < a:
+            oi = old_indices[cur_a]
+            result.append(AlignedCol("delete", oi, None, old_names[oi], ""))
+            cur_a += 1
+        while cur_b < b:
+            ni = new_indices[cur_b]
+            result.append(AlignedCol("insert", None, ni, "", new_names[ni]))
+            cur_b += 1
+        oi = old_indices[a]
+        ni = new_indices[b]
+        result.append(AlignedCol("rename", oi, ni, old_names[oi], new_names[ni]))
+        cur_a = a + 1
+        cur_b = b + 1
+
+    while cur_a < m:
+        oi = old_indices[cur_a]
+        result.append(AlignedCol("delete", oi, None, old_names[oi], ""))
+        cur_a += 1
+    while cur_b < n:
+        ni = new_indices[cur_b]
+        result.append(AlignedCol("insert", None, ni, "", new_names[ni]))
+        cur_b += 1
+
+    return result
+
+
+def align_columns(
+    old_names: List[str],
+    new_names: List[str],
+    old_data: List[List[str]],
+    new_data: List[List[str]],
+) -> List[AlignedCol]:
+    """Align old and new columns, detecting inserts, deletes, renames, and moves."""
+    matcher = difflib.SequenceMatcher(None, old_names, new_names, autojunk=False)
+    aligned: List[AlignedCol] = []
+
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            for oi, ni in zip(range(i1, i2), range(j1, j2)):
+                aligned.append(
+                    AlignedCol("equal", oi, ni, old_names[oi], new_names[ni])
+                )
+        elif tag == "delete":
+            for oi in range(i1, i2):
+                aligned.append(AlignedCol("delete", oi, None, old_names[oi], ""))
+        elif tag == "insert":
+            for ni in range(j1, j2):
+                aligned.append(AlignedCol("insert", None, ni, "", new_names[ni]))
+        elif tag == "replace":
+            aligned.extend(
+                _align_replace_hunk(
+                    list(range(i1, i2)),
+                    list(range(j1, j2)),
+                    old_names,
+                    new_names,
+                    old_data,
+                    new_data,
+                )
+            )
+
+    del_counts: Counter = Counter()
+    ins_counts: Counter = Counter()
+    for col in aligned:
+        if col.kind == "delete" and col.old_name:
+            del_counts[col.old_name] += 1
+        elif col.kind == "insert" and col.new_name:
+            ins_counts[col.new_name] += 1
+
+    move_names = {
+        name for name, cnt in del_counts.items() if cnt == 1 and ins_counts[name] == 1
+    }
+    if move_names:
+        deleted_by_name = {
+            col.old_name: col
+            for col in aligned
+            if col.kind == "delete" and col.old_name in move_names
+        }
+        new_aligned: List[AlignedCol] = []
+        for col in aligned:
+            if col.kind == "delete" and col.old_name in move_names:
+                continue
+            if col.kind == "insert" and col.new_name in move_names:
+                dcol = deleted_by_name[col.new_name]
+                new_aligned.append(
+                    AlignedCol(
+                        "move",
+                        dcol.old_idx,
+                        col.new_idx,
+                        dcol.old_name,
+                        col.new_name,
+                    )
+                )
+            else:
+                new_aligned.append(col)
+        aligned = new_aligned
+
+    return aligned
+
+
+def resolve_key_cols(key_spec: str, aligned_cols: List[AlignedCol]) -> List[int]:
+    """Resolve '1,2', 'A,B', or 'ID,案件名' into indices of aligned_cols."""
+    if not aligned_cols:
         return []
+
+    def find_by_pos(pos: int) -> Optional[int]:
+        for c, col in enumerate(aligned_cols):
+            if col.new_idx == pos and col.old_idx is not None:
+                return c
+        for c, col in enumerate(aligned_cols):
+            if col.old_idx == pos and col.new_idx is not None:
+                return c
+        for c, col in enumerate(aligned_cols):
+            if col.new_idx == pos:
+                return c
+        for c, col in enumerate(aligned_cols):
+            if col.old_idx == pos:
+                return c
+        return None
+
+    def match_by_name(token: str, exact: bool = False) -> List[int]:
+        def matches(name: str) -> bool:
+            if not name:
+                return False
+            if exact:
+                return name == token or name.split("/")[-1] == token
+            return token in name
+
+        common_matches = [
+            c
+            for c, col in enumerate(aligned_cols)
+            if col.old_idx is not None
+            and col.new_idx is not None
+            and (matches(col.new_name) or matches(col.old_name))
+        ]
+        if common_matches:
+            return common_matches
+        return [
+            c
+            for c, col in enumerate(aligned_cols)
+            if matches(col.new_name) or matches(col.old_name)
+        ]
+
     if not key_spec.strip():
-        return [0]
+        c = find_by_pos(0)
+        return [c] if c is not None else [0]
 
     cols: List[int] = []
     for token in [t.strip() for t in key_spec.split(",") if t.strip()]:
         if token.isdigit():
-            idx = int(token) - 1
-            if 0 <= idx < len(headers) and idx not in cols:
-                cols.append(idx)
+            pos = int(token) - 1
+            if pos >= 0:
+                c = find_by_pos(pos)
+                if c is not None and c not in cols:
+                    cols.append(c)
         elif token.isascii() and token.isalpha() and len(token) <= 3:
-            idx = excel_to_col(token)
-            if 0 <= idx < len(headers) and idx not in cols:
-                cols.append(idx)
+            if len(token) >= 2:
+                exact_matches = match_by_name(token, exact=True)
+                if exact_matches:
+                    for c in exact_matches:
+                        if c not in cols:
+                            cols.append(c)
+                    continue
+            pos = excel_to_col(token)
+            c = find_by_pos(pos) if pos >= 0 else None
+            if c is not None:
+                if c not in cols:
+                    cols.append(c)
+                continue
+            for c in match_by_name(token, exact=False):
+                if c not in cols:
+                    cols.append(c)
         else:
-            for idx, h in enumerate(headers):
-                h_name = h.split(":", 1)[-1]
-                if token in h_name and idx not in cols:
-                    cols.append(idx)
-    return cols if cols else [0]
+            for c in match_by_name(token, exact=False):
+                if c not in cols:
+                    cols.append(c)
+
+    if not cols:
+        c = find_by_pos(0)
+        return [c] if c is not None else [0]
+    return cols
 
 
 def align_and_find_changed_cols(
     old_data: List[List[str]],
     new_data: List[List[str]],
-    old_headers: List[str],
-    new_headers: List[str],
+    aligned_cols: List[AlignedCol],
     key_cols: List[int],
-    max_cols: int,
 ) -> Tuple[List[Tuple[str, Optional[int], Optional[int]]], Set[int]]:
     """
-    Align rows using key_cols (or full row if key is empty) and return:
+    Align rows using key_cols (or common columns / full row if key is unavailable) and return:
     - list of (op, old_row_idx, new_row_idx) where op is 'equal', 'modify', 'delete', 'insert'
-    - set of column indices that changed in 'modify' rows or header changes
+    - set of aligned_cols indices that changed in 'modify' rows or column structure changes
     """
+    row_key_cols = [
+        c
+        for c in key_cols
+        if aligned_cols[c].old_idx is not None and aligned_cols[c].new_idx is not None
+    ]
+    common_cols = [
+        c
+        for c, col in enumerate(aligned_cols)
+        if col.old_idx is not None and col.new_idx is not None
+    ]
 
-    def make_key(row: List[str]) -> Tuple[str, ...]:
-        if key_cols:
-            return tuple(row[c] if c < len(row) else "" for c in key_cols)
+    def make_old_key(row: List[str]) -> Tuple[str, ...]:
+        if row_key_cols:
+            return tuple(get_cell(row, aligned_cols[c].old_idx) for c in row_key_cols)
+        if common_cols:
+            return tuple(get_cell(row, aligned_cols[c].old_idx) for c in common_cols)
         return tuple(row)
 
-    old_keys = [make_key(r) for r in old_data]
-    new_keys = [make_key(r) for r in new_data]
+    def make_new_key(row: List[str]) -> Tuple[str, ...]:
+        if row_key_cols:
+            return tuple(get_cell(row, aligned_cols[c].new_idx) for c in row_key_cols)
+        if common_cols:
+            return tuple(get_cell(row, aligned_cols[c].new_idx) for c in common_cols)
+        return tuple(row)
 
-    matcher = difflib.SequenceMatcher(None, old_keys, new_keys)
+    old_keys = [make_old_key(r) for r in old_data]
+    new_keys = [make_new_key(r) for r in new_data]
+
+    matcher = difflib.SequenceMatcher(None, old_keys, new_keys, autojunk=False)
     ops: List[Tuple[str, Optional[int], Optional[int]]] = []
-    changed_cols: Set[int] = set()
-
-    for c in range(max_cols):
-        oh = old_headers[c] if c < len(old_headers) else ""
-        nh = new_headers[c] if c < len(new_headers) else ""
-        if oh != nh:
-            changed_cols.add(c)
+    changed_cols: Set[int] = {
+        c for c, col in enumerate(aligned_cols) if col.kind != "equal"
+    }
 
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal":
             for oi, ni in zip(range(i1, i2), range(j1, j2)):
                 orow, nrow = old_data[oi], new_data[ni]
-                if orow == nrow:
-                    ops.append(("equal", oi, ni))
-                else:
+                row_changed = False
+                for c, col in enumerate(aligned_cols):
+                    ov = get_cell(orow, col.old_idx)
+                    nv = get_cell(nrow, col.new_idx)
+                    if ov != nv:
+                        row_changed = True
+                        changed_cols.add(c)
+                if row_changed:
                     ops.append(("modify", oi, ni))
-                    for c in range(max_cols):
-                        ov = orow[c] if c < len(orow) else ""
-                        nv = nrow[c] if c < len(nrow) else ""
-                        if ov != nv:
-                            changed_cols.add(c)
+                else:
+                    ops.append(("equal", oi, ni))
         elif tag == "replace":
             common = min(i2 - i1, j2 - j1)
             for k in range(common):
                 oi, ni = i1 + k, j1 + k
                 orow, nrow = old_data[oi], new_data[ni]
                 ops.append(("modify", oi, ni))
-                for c in range(max_cols):
-                    ov = orow[c] if c < len(orow) else ""
-                    nv = nrow[c] if c < len(nrow) else ""
+                for c, col in enumerate(aligned_cols):
+                    ov = get_cell(orow, col.old_idx)
+                    nv = get_cell(nrow, col.new_idx)
                     if ov != nv:
                         changed_cols.add(c)
             for oi in range(i1 + common, i2):
@@ -211,7 +565,7 @@ def align_and_find_changed_cols(
                 ops.append(("insert", None, ni))
 
     if not changed_cols and any(op in ("delete", "insert") for op, _, _ in ops):
-        for c in range(min(5, max_cols)):
+        for c in range(min(5, len(aligned_cols))):
             if c not in key_cols:
                 changed_cols.add(c)
 
@@ -219,7 +573,7 @@ def align_and_find_changed_cols(
 
 
 def build_column_plan(
-    max_cols: int, key_cols: List[int], changed_cols: Set[int]
+    num_cols: int, key_cols: List[int], changed_cols: Set[int]
 ) -> List[Optional[int]]:
     """
     Build ordered list of columns to display:
@@ -230,11 +584,11 @@ def build_column_plan(
     plan: List[Optional[int]] = []
 
     for k in key_cols:
-        if 0 <= k < max_cols and k not in plan:
+        if 0 <= k < num_cols and k not in plan:
             plan.append(k)
 
     skipped = False
-    for c in range(max_cols):
+    for c in range(num_cols):
         if c in key_cols:
             continue
         if c in active:
@@ -250,19 +604,48 @@ def build_column_plan(
     return plan
 
 
+def print_column_summary(
+    aligned_cols: List[AlignedCol], is_whole_file_diff: bool
+) -> bool:
+    """Print a summary line for inserted, deleted, renamed, or moved columns."""
+    if is_whole_file_diff:
+        return False
+
+    items: List[str] = []
+    for col in aligned_cols:
+        if col.kind == "equal":
+            continue
+        label = format_col_header(col)
+        if col.kind == "insert":
+            items.append(f"{GREEN}{label}{RESET}")
+        elif col.kind == "delete":
+            items.append(f"{RED}{label}{RESET}")
+        else:
+            items.append(f"{YELLOW}{label}{RESET}")
+
+    if not items:
+        return False
+
+    print(f"{BOLD}Columns:{RESET} " + ", ".join(items))
+    return True
+
+
 def render_table(
-    headers: List[str],
+    aligned_cols: List[AlignedCol],
     old_data: List[List[str]],
     new_data: List[List[str]],
     ops: List[Tuple[str, Optional[int], Optional[int]]],
     col_plan: List[Optional[int]],
     header_count: int,
     context: int,
+    is_whole_file_diff: bool,
+    has_col_changes: bool,
 ) -> None:
     """Render a compact horizontal diff table in the terminal."""
     changed_indices = [idx for idx, (op, _, _) in enumerate(ops) if op != "equal"]
     if not changed_indices:
-        print(f"{DIM}(No differences found){RESET}")
+        msg = "(No cell value differences)" if has_col_changes else "(No differences found)"
+        print(f"{DIM}{msg}{RESET}")
         return
 
     keep_ops: Set[int] = set()
@@ -271,8 +654,15 @@ def render_table(
             keep_ops.add(c)
 
     header_plain = ["@@", "Row"]
+    header_colors = [f"{BOLD}{CYAN}", f"{BOLD}{CYAN}"]
     for c in col_plan:
-        header_plain.append("..." if c is None else headers[c])
+        if c is None:
+            header_plain.append("...")
+            header_colors.append(f"{BOLD}{CYAN}")
+        else:
+            col = aligned_cols[c]
+            header_plain.append(format_col_header(col, is_whole_file_diff))
+            header_colors.append(col_header_color(col, is_whole_file_diff))
 
     table_rows: List[Tuple[str, List[str], List[str]]] = []
     last_idx = -1
@@ -292,9 +682,13 @@ def render_table(
             plain = ["", rnum]
             colored = ["", f"{DIM}{rnum}{RESET}"]
             for c in col_plan:
-                val = "..." if c is None else (nrow[c] if c < len(nrow) else "")
-                plain.append(val)
-                colored.append(f"{DIM}{val}{RESET}" if c is None else val)
+                if c is None:
+                    plain.append("...")
+                    colored.append(f"{DIM}...{RESET}")
+                else:
+                    val = get_cell(nrow, aligned_cols[c].new_idx)
+                    plain.append(val)
+                    colored.append(val)
             table_rows.append((op, plain, colored))
 
         elif op == "modify":
@@ -308,9 +702,16 @@ def render_table(
                     plain.append("...")
                     colored.append(f"{DIM}...{RESET}")
                 else:
-                    ov = orow[c] if c < len(orow) else ""
-                    nv = nrow[c] if c < len(nrow) else ""
-                    if ov == nv:
+                    col = aligned_cols[c]
+                    ov = get_cell(orow, col.old_idx)
+                    nv = get_cell(nrow, col.new_idx)
+                    if col.kind == "insert":
+                        plain.append(nv)
+                        colored.append(f"{GREEN}{nv}{RESET}" if nv else "")
+                    elif col.kind == "delete":
+                        plain.append(ov)
+                        colored.append(f"{RED}{ov}{RESET}" if ov else "")
+                    elif ov == nv:
                         plain.append(nv)
                         colored.append(nv)
                     else:
@@ -325,9 +726,13 @@ def render_table(
             plain = ["---", f"-{rnum}"]
             colored = [f"{RED}{BOLD}---{RESET}", f"{RED}-{rnum}{RESET}"]
             for c in col_plan:
-                val = "..." if c is None else (orow[c] if c < len(orow) else "")
-                plain.append(val)
-                colored.append(f"{DIM}...{RESET}" if c is None else f"{RED}{val}{RESET}")
+                if c is None:
+                    plain.append("...")
+                    colored.append(f"{DIM}...{RESET}")
+                else:
+                    val = get_cell(orow, aligned_cols[c].old_idx)
+                    plain.append(val)
+                    colored.append(f"{RED}{val}{RESET}" if val else "")
             table_rows.append((op, plain, colored))
 
         elif op == "insert":
@@ -335,9 +740,13 @@ def render_table(
             plain = ["+++", f"+{rnum}"]
             colored = [f"{GREEN}{BOLD}+++{RESET}", f"{GREEN}+{rnum}{RESET}"]
             for c in col_plan:
-                val = "..." if c is None else (nrow[c] if c < len(nrow) else "")
-                plain.append(val)
-                colored.append(f"{DIM}...{RESET}" if c is None else f"{GREEN}{val}{RESET}")
+                if c is None:
+                    plain.append("...")
+                    colored.append(f"{DIM}...{RESET}")
+                else:
+                    val = get_cell(nrow, aligned_cols[c].new_idx)
+                    plain.append(val)
+                    colored.append(f"{GREEN}{val}{RESET}" if val else "")
             table_rows.append((op, plain, colored))
 
     col_widths = [display_width(h) for h in header_plain]
@@ -346,7 +755,8 @@ def render_table(
             col_widths[i] = max(col_widths[i], display_width(cell))
 
     header_cells = [
-        f"{BOLD}{CYAN}{pad_right(h, col_widths[i])}{RESET}" for i, h in enumerate(header_plain)
+        f"{header_colors[i]}{pad_right(h, col_widths[i])}{RESET}"
+        for i, h in enumerate(header_plain)
     ]
     print(" | ".join(header_cells))
     sep_cells = ["-" * col_widths[i] for i in range(len(header_plain))]
@@ -441,31 +851,45 @@ def main() -> None:
     new_rows = read_csv_rows(new_file)
 
     header_count = max(1, args.headers)
-    max_cols = max(
-        max((len(r) for r in old_rows), default=0),
-        max((len(r) for r in new_rows), default=0),
-    )
+    old_num_cols = max((len(r) for r in old_rows), default=0)
+    new_num_cols = max((len(r) for r in new_rows), default=0)
+    is_whole_file_diff = (not old_rows) or (not new_rows)
 
-    old_headers = build_headers(old_rows[:header_count], max_cols)
-    new_headers = build_headers(new_rows[:header_count], max_cols)
-    headers = new_headers if new_rows else old_headers
+    old_names = build_header_names(old_rows[:header_count], old_num_cols)
+    new_names = build_header_names(new_rows[:header_count], new_num_cols)
 
     old_data = old_rows[header_count:]
     new_data = new_rows[header_count:]
 
-    key_cols = resolve_key_cols(args.keys, headers)
+    aligned_cols = align_columns(old_names, new_names, old_data, new_data)
+    key_cols = resolve_key_cols(args.keys, aligned_cols)
     ops, changed_cols = align_and_find_changed_cols(
-        old_data, new_data, old_headers, new_headers, key_cols, max_cols
+        old_data, new_data, aligned_cols, key_cols
     )
-    col_plan = build_column_plan(max_cols, key_cols, changed_cols)
+    col_plan = build_column_plan(len(aligned_cols), key_cols, changed_cols)
 
-    key_names = ", ".join(headers[c] for c in key_cols if c < len(headers))
+    key_names = ", ".join(
+        format_col_header(aligned_cols[c], is_whole_file_diff)
+        for c in key_cols
+        if c < len(aligned_cols)
+    )
     print(
         f"{BOLD}{CYAN}=== CSV Diff: {display_path} "
         f"{DIM}(headers={header_count}, keys=[{key_names}]){RESET}{BOLD}{CYAN} ==={RESET}"
     )
 
-    render_table(headers, old_data, new_data, ops, col_plan, header_count, args.context)
+    has_col_changes = print_column_summary(aligned_cols, is_whole_file_diff)
+    render_table(
+        aligned_cols,
+        old_data,
+        new_data,
+        ops,
+        col_plan,
+        header_count,
+        args.context,
+        is_whole_file_diff,
+        has_col_changes,
+    )
 
 
 if __name__ == "__main__":
