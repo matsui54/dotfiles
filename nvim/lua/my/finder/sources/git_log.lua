@@ -309,8 +309,8 @@ local function new_files_source(spec)
           truncated[#truncated + 1] = string.format('... [diff truncated, total %d lines] ...', #lines)
           lines = truncated
         end
-        local hls = git_util.highlight_diff_lines(lines)
-        cb(lines, { skip_ts = true, highlights = hls })
+        local clean_lines, hls = git_util.prepare_diff_lines(lines)
+        cb(clean_lines, { skip_ts = true, highlights = hls })
       end, { text = false })
     end,
 
@@ -833,8 +833,8 @@ function M.new()
             truncated[#truncated + 1] = string.format('... [output truncated, total %d lines] ...', #lines)
             lines = truncated
           end
-          local hls = git_util.highlight_commit_show_lines(lines)
-          cb(lines, { skip_ts = true, highlights = hls })
+          local clean_lines, hls = git_util.prepare_commit_show_lines(lines)
+          cb(clean_lines, { skip_ts = true, highlights = hls })
         end,
         { text = false }
       )

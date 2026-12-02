@@ -1,3 +1,5 @@
+local ansi = require('my.finder.ansi')
+
 local M = {}
 
 local diff_gen = 0
@@ -134,37 +136,67 @@ end
 ---@param lines string[]
 ---@param start_idx? integer
 ---@param out? table[]
+---@param skip_rows? table<integer, boolean>
 ---@return table[]
-local function append_diff_highlights(lines, start_idx, out)
+local function append_diff_highlights(lines, start_idx, out, skip_rows)
   local add_hl = resolve_diff_hl('diffAdded', 'DiffAdd')
   local del_hl = resolve_diff_hl('diffRemoved', 'DiffDelete')
   local hls = out or {}
   for i = start_idx or 1, #lines do
-    local line = lines[i]
-    local row = i - 1
-    if vim.startswith(line, 'diff --git ')
-      or vim.startswith(line, '--- ')
-      or vim.startswith(line, '+++ ') then
-      hls[#hls + 1] = { row = row, col_start = 0, col_end = -1, hl_group = 'Title' }
-    elseif vim.startswith(line, 'index ')
-      or vim.startswith(line, 'new file mode')
-      or vim.startswith(line, 'deleted file mode')
-      or vim.startswith(line, 'old mode')
-      or vim.startswith(line, 'new mode')
-      or vim.startswith(line, 'rename from ')
-      or vim.startswith(line, 'rename to ')
-      or vim.startswith(line, 'similarity index')
-      or vim.startswith(line, 'Binary files ') then
-      hls[#hls + 1] = { row = row, col_start = 0, col_end = -1, hl_group = 'Comment' }
-    elseif vim.startswith(line, '@@ ') then
-      hls[#hls + 1] = { row = row, col_start = 0, col_end = -1, hl_group = 'Special' }
-    elseif vim.startswith(line, '+') then
-      hls[#hls + 1] = { row = row, line_hl = add_hl }
-    elseif vim.startswith(line, '-') then
-      hls[#hls + 1] = { row = row, line_hl = del_hl }
+    if not (skip_rows and skip_rows[i]) then
+      local line = lines[i]
+      local row = i - 1
+      if vim.startswith(line, 'diff --git ')
+        or vim.startswith(line, '--- ')
+        or vim.startswith(line, '+++ ') then
+        hls[#hls + 1] = { row = row, col_start = 0, col_end = -1, hl_group = 'Title' }
+      elseif vim.startswith(line, 'index ')
+        or vim.startswith(line, 'new file mode')
+        or vim.startswith(line, 'deleted file mode')
+        or vim.startswith(line, 'old mode')
+        or vim.startswith(line, 'new mode')
+        or vim.startswith(line, 'rename from ')
+        or vim.startswith(line, 'rename to ')
+        or vim.startswith(line, 'similarity index')
+        or vim.startswith(line, 'Binary files ') then
+        hls[#hls + 1] = { row = row, col_start = 0, col_end = -1, hl_group = 'Comment' }
+      elseif vim.startswith(line, '@@ ') then
+        hls[#hls + 1] = { row = row, col_start = 0, col_end = -1, hl_group = 'Special' }
+      elseif vim.startswith(line, '+') then
+        hls[#hls + 1] = { row = row, line_hl = add_hl }
+      elseif vim.startswith(line, '-') then
+        hls[#hls + 1] = { row = row, line_hl = del_hl }
+      end
     end
   end
   return hls
+end
+
+---@param lines string[]
+---@param skip_rows? table<integer, boolean>
+---@return table[], integer|nil
+local function append_commit_header_highlights(lines, out, skip_rows)
+  local hls = out or {}
+  local diff_start = nil
+  for i, line in ipairs(lines) do
+    if vim.startswith(line, 'diff --git ') then
+      diff_start = i
+      break
+    end
+    if not (skip_rows and skip_rows[i]) then
+      local row = i - 1
+      if vim.startswith(line, 'commit ') then
+        hls[#hls + 1] = { row = row, col_start = 0, col_end = -1, hl_group = 'Title' }
+      elseif vim.startswith(line, 'Author:')
+        or vim.startswith(line, 'AuthorDate:')
+        or vim.startswith(line, 'Commit:')
+        or vim.startswith(line, 'CommitDate:')
+        or vim.startswith(line, 'Merge:') then
+        hls[#hls + 1] = { row = row, col_start = 0, col_end = -1, hl_group = 'Type' }
+      end
+    end
+  end
+  return hls, diff_start
 end
 
 ---@param lines string[]
@@ -176,28 +208,30 @@ end
 ---@param lines string[]
 ---@return table[]
 function M.highlight_commit_show_lines(lines)
-  local hls = {}
-  local diff_start = nil
-  for i, line in ipairs(lines) do
-    if vim.startswith(line, 'diff --git ') then
-      diff_start = i
-      break
-    end
-    local row = i - 1
-    if vim.startswith(line, 'commit ') then
-      hls[#hls + 1] = { row = row, col_start = 0, col_end = -1, hl_group = 'Title' }
-    elseif vim.startswith(line, 'Author:')
-      or vim.startswith(line, 'AuthorDate:')
-      or vim.startswith(line, 'Commit:')
-      or vim.startswith(line, 'CommitDate:')
-      or vim.startswith(line, 'Merge:') then
-      hls[#hls + 1] = { row = row, col_start = 0, col_end = -1, hl_group = 'Type' }
-    end
-  end
+  local hls, diff_start = append_commit_header_highlights(lines, {})
   if diff_start then
     append_diff_highlights(lines, diff_start, hls)
   end
   return hls
+end
+
+---@param lines string[]
+---@return string[], table[]
+function M.prepare_diff_lines(lines)
+  local plain_lines, hls, ansi_rows = ansi.parse_lines(lines)
+  append_diff_highlights(plain_lines, 1, hls, ansi_rows)
+  return plain_lines, hls
+end
+
+---@param lines string[]
+---@return string[], table[]
+function M.prepare_commit_show_lines(lines)
+  local plain_lines, hls, ansi_rows = ansi.parse_lines(lines)
+  local _, diff_start = append_commit_header_highlights(plain_lines, hls, ansi_rows)
+  if diff_start then
+    append_diff_highlights(plain_lines, diff_start, hls, ansi_rows)
+  end
+  return plain_lines, hls
 end
 
 ---@param root string
