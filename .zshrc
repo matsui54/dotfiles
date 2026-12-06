@@ -77,16 +77,6 @@ bindkey -e
 autoload -Uz edit-command-line; zle -N edit-command-line
 bindkey "\C-x\C-e" edit-command-line
 
-_zsh_edit_command_line_wrapper() {
-  local target="${VISUAL:-${EDITOR:-nvim}}"
-  local -a cmd
-  cmd=("${(@Q)${(z)target}}")
-  "${(@)cmd}" "$1"
-}
-if [[ -n "$NVIM" && ( -n "$GUISE_ADDRESS" || ( "${VISUAL:-$EDITOR}" != "nvim" && "${VISUAL:-$EDITOR}" != "vim" ) ) ]]; then
-  zstyle ':zle:edit-command-line' editor _zsh_edit_command_line_wrapper
-fi
-
 # Use vim keys in tab complete menu:
 zmodload zsh/complist
 bindkey -M menuselect 'h' vi-backward-char

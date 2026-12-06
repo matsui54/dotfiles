@@ -365,17 +365,15 @@ end
 ---@param root string
 ---@param extra_args? string[]
 local function run_commit_and_reopen(root, extra_args)
-  pcall(function()
-    require('guise.server').start()
-  end)
+  local editor = require('my.term.editor')
+  editor.setup()
 
   local cmd = { 'git', '-C', root, 'commit' }
   if extra_args and #extra_args > 0 then
     vim.list_extend(cmd, extra_args)
   end
 
-  local editor = vim.env.GIT_EDITOR or vim.env.EDITOR
-  local env = editor and { GIT_EDITOR = editor } or nil
+  local env = editor.env()
   local stderr_lines = {}
 
   local function reopen_status()
@@ -626,7 +624,7 @@ function M.new()
       },
       ['<Space>gc'] = {
         action = 'commit',
-        desc = 'Finder git_status: commit via guise',
+        desc = 'Finder git_status: commit',
       },
       ['<Space>gp'] = {
         action = 'push',
@@ -705,7 +703,7 @@ function M.new()
 
       commit = {
         allow_empty = true,
-        desc = 'Commit via guise and reopen git_status',
+        desc = 'Commit and reopen git_status',
         fn = function(_, ctx)
           local root = ctx.git_root
           if not root then
@@ -721,7 +719,7 @@ function M.new()
 
       commit_amend = {
         allow_empty = true,
-        desc = 'Commit --amend via guise and reopen git_status',
+        desc = 'Commit --amend and reopen git_status',
         fn = function(_, ctx)
           local root = ctx.git_root
           if not root then

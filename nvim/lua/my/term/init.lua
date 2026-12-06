@@ -1,3 +1,4 @@
+local editor = require('my.term.editor')
 local jump = require('my.term.jump')
 local shell = require('my.term.shell')
 local store = require('my.term.store')
@@ -485,6 +486,11 @@ function M.rotate()
   end
 end
 
+---@param entry? MyTermEntry
+function M.exit_terminal_mode(entry)
+  exit_terminal_mode_if_needed(entry)
+end
+
 ---@param opts? table
 function M.list(opts)
   M.setup()
@@ -733,6 +739,7 @@ function M.setup(opts)
   setup_done = true
 
   shell.setup_highlights()
+  editor.setup()
   register_autocmds()
   register_commands()
 
