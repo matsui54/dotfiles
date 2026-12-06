@@ -1,4 +1,5 @@
 local editor = require('my.term.editor')
+local guard = require('my.term.guard')
 local jump = require('my.term.jump')
 local shell = require('my.term.shell')
 local store = require('my.term.store')
@@ -13,6 +14,7 @@ M.config = {
   buflisted = false,
   persist_mode = true,
   default_layout = 'vertical',
+  guard_exit = true,
 }
 
 local setup_done = false
@@ -496,6 +498,11 @@ function M.exit_terminal_mode(entry)
   exit_terminal_mode_if_needed(entry)
 end
 
+---@return table[]
+function M.busy_terminals()
+  return guard.list_busy()
+end
+
 ---@param opts? table
 function M.list(opts)
   M.setup()
@@ -669,6 +676,15 @@ local function register_autocmds()
     group = augroup,
     callback = function()
       shell.setup_highlights()
+    end,
+  })
+
+  vim.api.nvim_create_autocmd('QuitPre', {
+    group = augroup,
+    callback = function()
+      if M.config.guard_exit ~= false then
+        guard.on_quit_pre()
+      end
     end,
   })
 end
