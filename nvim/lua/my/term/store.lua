@@ -17,6 +17,7 @@ local M = {}
 ---@field job_id integer
 ---@field name? string
 ---@field cmd_key? string
+---@field transient? boolean
 ---@field cmd string|string[]
 ---@field cwd string
 ---@field running boolean
@@ -65,7 +66,7 @@ end
 local function pick_fallback_current()
   local best_main = nil
   for _, entry in pairs(state.entries) do
-    if entry.buf and vim.api.nvim_buf_is_valid(entry.buf) and not entry.cmd_key then
+    if entry.buf and vim.api.nvim_buf_is_valid(entry.buf) and not entry.cmd_key and not entry.transient then
       if not best_main or entry.last_used > best_main.last_used then
         best_main = entry
       end
@@ -99,7 +100,7 @@ function M.is_term_buf(buf)
   return type(buf) == 'number' and vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].buftype == 'terminal'
 end
 
----@param opts { buf: integer, job_id?: integer, name?: string, cmd_key?: string, cmd?: string|string[], cwd?: string, running?: boolean, exit_code?: integer, last_mode?: 't'|'n', last_layout?: string, pty_cols?: integer }
+---@param opts { buf: integer, job_id?: integer, name?: string, cmd_key?: string, transient?: boolean, cmd?: string|string[], cwd?: string, running?: boolean, exit_code?: integer, last_mode?: 't'|'n', last_layout?: string, pty_cols?: integer }
 ---@return MyTermEntry
 function M.add(opts)
   M.prune()
@@ -113,6 +114,7 @@ function M.add(opts)
     job_id = opts.job_id or 0,
     name = opts.name,
     cmd_key = opts.cmd_key,
+    transient = opts.transient == true,
     cmd = opts.cmd or vim.o.shell,
     cwd = opts.cwd or vim.fn.getcwd(),
     running = opts.running ~= false,
@@ -133,7 +135,7 @@ function M.add(opts)
   if entry.cmd_key and entry.cmd_key ~= '' then
     state.by_key[entry.cmd_key] = id
   end
-  if not entry.cmd_key then
+  if not entry.cmd_key and not entry.transient then
     state.current_id = id
   end
 
@@ -193,7 +195,7 @@ function M.touch(id, opts)
   end
   entry.last_used = next_seq()
   local set_current = not opts or opts.set_current ~= false
-  if set_current and (not entry.cmd_key or (opts and opts.force_current)) then
+  if set_current and ((not entry.cmd_key and not entry.transient) or (opts and opts.force_current)) then
     state.current_id = id
   end
 end

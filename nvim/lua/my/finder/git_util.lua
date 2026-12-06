@@ -80,6 +80,28 @@ end
 
 ---@param root string|nil
 ---@param git_args string[]
+---@param opts? { name?: string, layout?: string, on_exit?: fun(code: integer, entry: table) }
+---@return table|nil
+function M.run_git_interactive(root, git_args, opts)
+  opts = opts or {}
+  local cmd = { 'git' }
+  if root and root ~= '' then
+    vim.list_extend(cmd, { '-C', root })
+  end
+  vim.list_extend(cmd, git_args)
+  return require('my.term').create({
+    cmd = cmd,
+    cwd = root,
+    name = opts.name or M.format_git_cmd(git_args),
+    layout = opts.layout or 'float',
+    auto_close = true,
+    transient = true,
+    on_exit = opts.on_exit,
+  })
+end
+
+---@param root string|nil
+---@param git_args string[]
 ---@param opts? { text?: boolean, on_stdout?: fun(err: string|nil, data: string|nil), on_exit?: fun(res: vim.SystemCompleted) }
 ---@return vim.SystemObj
 function M.stream_git(root, git_args, opts)

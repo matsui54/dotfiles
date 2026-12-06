@@ -737,20 +737,27 @@ function M.new()
         allow_empty = true,
         desc = 'Run git push',
         fn = function(_, ctx)
-          if not ctx.git_root then
+          local root = ctx.git_root
+          if not root then
             vim.notify('Not inside a git repository', vim.log.levels.WARN)
             return 'keep_open'
           end
-          vim.notify('Git push 開始...', vim.log.levels.INFO)
-          git_util.run_git(ctx.git_root, { 'push' }, function(res)
-            if res.code == 0 then
-              vim.notify('Git push done', vim.log.levels.INFO)
-            else
-              local msg = git_util.trim_output(res)
-              vim.notify('Git push fail (code: ' .. res.code .. ')' .. (msg ~= '' and ': ' .. msg or ''), vim.log.levels.ERROR)
-            end
+          ctx.close()
+          vim.schedule(function()
+            git_util.run_git_interactive(root, { 'push' }, {
+              name = 'git push',
+              on_exit = function(code)
+                if code == 0 then
+                  vim.notify('Git push done', vim.log.levels.INFO)
+                  if not require('my.finder.ui').is_open() then
+                    require('my.finder').git_status({ git_root = root })
+                  end
+                else
+                  vim.notify('Git push failed (code: ' .. tostring(code) .. ')', vim.log.levels.ERROR)
+                end
+              end,
+            })
           end)
-          return 'keep_open'
         end,
       },
 

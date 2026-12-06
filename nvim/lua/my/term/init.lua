@@ -121,7 +121,7 @@ local function reapply_term_win_opts(win)
   return true
 end
 
----@param opts? { cmd?: string|string[], name?: string, cmd_key?: string, cwd?: string, env?: table<string, string>, layout?: string, auto_close?: boolean }
+---@param opts? { cmd?: string|string[], name?: string, cmd_key?: string, transient?: boolean, cwd?: string, env?: table<string, string>, layout?: string, auto_close?: boolean, on_exit?: fun(code: integer, entry: MyTermEntry) }
 ---@return MyTermEntry|nil
 function M.create(opts)
   M.setup()
@@ -139,6 +139,7 @@ function M.create(opts)
     job_id = 0,
     name = opts.name,
     cmd_key = opts.cmd_key,
+    transient = opts.transient,
     cmd = cmd,
     cwd = cwd,
     running = true,
@@ -170,6 +171,10 @@ function M.create(opts)
         else
           window.update_float_title(e)
           pcall(vim.cmd, 'redrawstatus')
+        end
+
+        if type(opts.on_exit) == 'function' then
+          pcall(opts.on_exit, code, e)
         end
       end)
     end,
@@ -204,7 +209,7 @@ function M.create(opts)
   end)
   attach_buf_keymaps(buf, entry)
   window.update_float_title(entry)
-  if not entry.cmd_key then
+  if not entry.cmd_key and not entry.transient then
     store.touch(entry.id)
   end
   restore_mode(entry)

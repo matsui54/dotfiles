@@ -199,32 +199,33 @@ local function delete_remote_branches(targets, ctx)
     return 'keep_open'
   end
 
-  local errors = {}
+  ctx.close()
   local idx = 1
   local function step()
     if idx > #cmds then
-      ctx.clear_marks(target_ids)
-      if #errors == 0 then
-        vim.notify('Deleted remote branch(es)', vim.log.levels.INFO)
-      else
-        vim.notify('git push --delete failed:\n' .. table.concat(errors, '\n'), vim.log.levels.ERROR)
+      vim.notify('Deleted remote branch(es)', vim.log.levels.INFO)
+      if not require('my.finder.ui').is_open() then
+        require('my.finder').git_branches({ git_root = root })
       end
-      reload_branches(ctx)
       return
     end
     local args = cmds[idx]
     idx = idx + 1
-    git_util.run_git(root, args, function(res)
-      if res.code ~= 0 then
-        local msg = git_util.trim_output(res)
-        errors[#errors + 1] = git_util.format_git_cmd(args) .. (msg ~= '' and ': ' .. msg or '')
-      end
-      step()
-    end)
+    git_util.run_git_interactive(root, args, {
+      name = git_util.format_git_cmd(args),
+      on_exit = function(code)
+        if code == 0 then
+          step()
+        else
+          vim.notify(
+            string.format('%s failed (code: %s)', git_util.format_git_cmd(args), tostring(code)),
+            vim.log.levels.ERROR
+          )
+        end
+      end,
+    })
   end
-  step()
-
-  return 'keep_open'
+  vim.schedule(step)
 end
 
 function M.new()
@@ -237,8 +238,8 @@ function M.new()
     allow_preview = true,
     builtin_actions = {},
 
-    prepare = function(ctx)
-      local root = git_util.find_git_root(ctx.origin_path)
+    prepare = function(ctx, opts)
+      local root = (opts and opts.git_root) or (ctx.opts and ctx.opts.git_root) or git_util.find_git_root(ctx.origin_path)
       return {
         git_root = root,
         entries = nil,
@@ -573,22 +574,27 @@ function M.new()
         allow_empty = true,
         desc = 'Run git fetch --prune',
         fn = function(_, ctx)
-          if not ctx.git_root then
+          local root = ctx.git_root
+          if not root then
             vim.notify('Not inside a git repository', vim.log.levels.WARN)
             return 'keep_open'
           end
-          vim.notify('Running: git fetch --prune...', vim.log.levels.INFO)
-          git_util.run_git(ctx.git_root, { 'fetch', '--prune' }, function(res)
-            if res.code == 0 then
-              local msg = git_util.trim_output(res)
-              vim.notify(msg ~= '' and msg or 'git fetch --prune completed', vim.log.levels.INFO)
-            else
-              local msg = git_util.trim_output(res)
-              vim.notify('git fetch failed' .. (msg ~= '' and ': ' .. msg or ''), vim.log.levels.ERROR)
-            end
-            reload_branches(ctx)
+          ctx.close()
+          vim.schedule(function()
+            git_util.run_git_interactive(root, { 'fetch', '--prune' }, {
+              name = 'git fetch --prune',
+              on_exit = function(code)
+                if code == 0 then
+                  vim.notify('git fetch --prune completed', vim.log.levels.INFO)
+                  if not require('my.finder.ui').is_open() then
+                    require('my.finder').git_branches({ git_root = root })
+                  end
+                else
+                  vim.notify('git fetch failed (code: ' .. tostring(code) .. ')', vim.log.levels.ERROR)
+                end
+              end,
+            })
           end)
-          return 'keep_open'
         end,
       },
 
