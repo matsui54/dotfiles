@@ -123,11 +123,6 @@ return {
           vim.fs.joinpath(vim.fn.stdpath('data'), 'lazy', 'dict', 'SKK-JISYO.L'),
         },
         completionRankFile = vim.fs.joinpath(vim.fn.stdpath('state'), 'skkelua', 'rank'),
-        completion = {
-          enabled = true,
-          insertOnSelect = true,
-          deferOkuri = true,
-        },
         indicator = {
           alwaysShown = false,
         },
