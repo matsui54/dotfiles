@@ -1,8 +1,16 @@
 -- Statusline configuration
 
-local function buffer_label()
-  if vim.bo.buftype == "terminal" and package.loaded["my.term"] then
-    local label = require("my.term").statusline_label(0)
+local function statusline_buf()
+  local win = vim.g.statusline_winid
+  if win and win ~= 0 and vim.api.nvim_win_is_valid(win) then
+    return vim.api.nvim_win_get_buf(win)
+  end
+  return vim.api.nvim_get_current_buf()
+end
+
+local function buffer_label(buf)
+  if vim.bo[buf].buftype == "terminal" and package.loaded["my.term"] then
+    local label = require("my.term").statusline_label(buf)
     if label and label ~= "" then
       return "%<" .. label:gsub("%%", "%%%%")
     end
@@ -13,15 +21,16 @@ end
 -- Active バッファ用 statusline (Gitブランチ、LSP、診断等を含む完全版)
 local function active_statusline()
   local parts = {}
+  local buf = statusline_buf()
 
   -- 左側: ファイル名 (%< で必要時に切り詰め)
-  table.insert(parts, buffer_label())
+  table.insert(parts, buffer_label(buf))
 
   -- バッファ状態フラグ: ヘルプ (%h), プレビュー (%w), 変更 [%+], 読み込み専用 [RO], ターミナル終了コード
   table.insert(parts, "%( %h%w%m%r%{v:lua.require('vim._core.util').term_exitcode()}%)")
 
   -- 非同期 Git ブランチ (gitsigns キャッシュ)
-  local branch = vim.b.gitsigns_head
+  local branch = vim.b[buf].gitsigns_head
   if branch and branch ~= "" then
     table.insert(parts, " [" .. branch .. "]")
   end
@@ -46,7 +55,7 @@ local function active_statusline()
   end
 
   -- LSP 診断カウント (E:1 W:1 など)
-  if package.loaded["vim.diagnostic"] and next(vim.diagnostic.count(0)) then
+  if package.loaded["vim.diagnostic"] and next(vim.diagnostic.count(buf)) then
     local diag = vim.diagnostic.status()
     if diag and diag ~= "" then
       table.insert(parts, diag .. " ")
@@ -64,9 +73,10 @@ end
 -- Inactive バッファ用 statusline (GitブランチやLSPを省いたシンプル表示)
 local function inactive_statusline()
   local parts = {}
+  local buf = statusline_buf()
 
   -- 左側: ファイル名 (%< で必要時に切り詰め)
-  table.insert(parts, buffer_label())
+  table.insert(parts, buffer_label(buf))
 
   -- バッファ状態フラグ: ヘルプ (%h), プレビュー (%w), 変更 [%+], 読み込み専用 [RO], ターミナル終了コード
   table.insert(parts, "%( %h%w%m%r%{v:lua.require('vim._core.util').term_exitcode()}%)")

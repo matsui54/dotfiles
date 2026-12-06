@@ -88,8 +88,47 @@ return {
     'lambdalisue/vim-guise',
     lazy = false,
     init = function()
-      -- 新規インスタンスを起動せず、垂直分割で親 Neovim にバッファを開く
-      vim.g.guise_edit_opener = 'vsplit'
+      local function is_zsh_edit_cmdline(fargs)
+        for _, arg in ipairs(fargs or {}) do
+          if arg ~= '--' and not vim.startswith(arg, '+') then
+            local p = vim.fs.normalize(arg)
+            if p:match('/zsh[^/]+%.zsh$') or p:match('^zsh[^/]+%.zsh$') then
+              return true
+            end
+          end
+        end
+        return false
+      end
+
+      local function ensure_non_floating_win()
+        local cfg = vim.api.nvim_win_get_config(0)
+        if not cfg or not cfg.relative or cfg.relative == '' then
+          return
+        end
+        for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+          local wcfg = vim.api.nvim_win_get_config(w)
+          if not wcfg or not wcfg.relative or wcfg.relative == '' then
+            pcall(vim.api.nvim_set_current_win, w)
+            return
+          end
+        end
+      end
+
+      vim.api.nvim_create_user_command('GuiseOpen', function(opts)
+        ensure_non_floating_win()
+        local mods = (opts.mods and opts.mods ~= '') and (opts.mods .. ' ') or ''
+        local bang = opts.bang and '!' or ''
+        local args = (opts.args and opts.args ~= '') and (' ' .. opts.args) or ''
+        if is_zsh_edit_cmdline(opts.fargs) then
+          local h = math.min(6, math.max(3, math.floor(vim.api.nvim_win_get_height(0) / 2)))
+          vim.cmd(mods .. 'aboveleft ' .. h .. 'split' .. bang .. args)
+        else
+          vim.cmd(mods .. 'vsplit' .. bang .. args)
+        end
+      end, { nargs = '*', bang = true, complete = 'file', desc = 'Open file from vim-guise' })
+
+      -- 新規インスタンスを起動せず親 Neovim に開く (zsh C-x C-e は上に数行、それ以外は vsplit)
+      vim.g.guise_edit_opener = 'GuiseOpen'
     end,
     config = function()
       -- guise.server を確実に起動
