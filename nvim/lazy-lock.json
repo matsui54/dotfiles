@@ -11,7 +11,6 @@
   "nvim-treesitter": { "branch": "main", "commit": "52773f0d13a0c11d0c3ef33c14ab6ecc1c17148b" },
   "shirotelin": { "branch": "master", "commit": "c486f6f1c88acb585859b8d96dd68eafeb14bbd3" },
   "skkelua.nvim": { "branch": "master", "commit": "31f12264f9a858dbc032a754c70677f5fdd8997c" },
-  "vim-guise": { "branch": "main", "commit": "54793754327cd0cc43a50f9706a585c9fb892d9e" },
   "vim-sandwich": { "branch": "master", "commit": "74cf93d58ccc567d8e2310a69860f1b93af19403" },
   "vim-swap": { "branch": "master", "commit": "9358bfdc5e377aa13e7c2c2dd8699ba32b0dcf83" },
   "vim-textobj-parameter": { "branch": "master", "commit": "201144f19a1a7081033b3cf2b088916dd0bcb98c" },
