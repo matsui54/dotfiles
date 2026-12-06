@@ -69,17 +69,35 @@ local function resolve_candidate_path(candidate, entry)
   return nil
 end
 
+---@param s string
+---@return string
+local function url_decode(s)
+  return (s:gsub('%%(%x%x)', function(hex)
+    return string.char(tonumber(hex, 16))
+  end))
+end
+
 ---@param raw string
 ---@return string path, integer|nil lnum, integer|nil col
 local function parse_path_location(raw)
   local s = raw
   if vim.startswith(s, 'file://') then
-    s = s:sub(8)
+    s = url_decode(s:sub(8))
   end
 
   local p, l, c = s:match('^(.-):(%d+):(%d+):?$')
   if p then
     return p, tonumber(l), tonumber(c)
+  end
+
+  p, l = s:match('^(.-):[Ll]?(%d+)%-[Ll]?%d+:?$')
+  if p then
+    return p, tonumber(l), nil
+  end
+
+  p, l = s:match('^(.-):[Ll](%d+):?$')
+  if p then
+    return p, tonumber(l), nil
   end
 
   p, l = s:match('^(.-):(%d+):?$')
@@ -97,7 +115,17 @@ local function parse_path_location(raw)
     return p, tonumber(l), nil
   end
 
-  p, l = s:match('^(.-)#L(%d+)$')
+  p, l, c = s:match('^(.-)#[Ll](%d+)[Cc](%d+)$')
+  if p then
+    return p, tonumber(l), tonumber(c)
+  end
+
+  p, l = s:match('^(.-)#[Ll](%d+)%-[Ll]?%d+$')
+  if p then
+    return p, tonumber(l), nil
+  end
+
+  p, l = s:match('^(.-)#[Ll](%d+)$')
   if p then
     return p, tonumber(l), nil
   end
@@ -105,34 +133,14 @@ local function parse_path_location(raw)
   return s, nil, nil
 end
 
----@param line string
----@param col0 integer
+---@param token string
 ---@return string|nil
-local function extract_token_at(line, col0)
-  if line == '' then
-    return nil
+local function strip_token_wrappers(token)
+  -- Markdown link: [label](target) or tail fragment ...](target)
+  local md_target = token:match('%]%(([^%)%s]+)%)')
+  if md_target and md_target ~= '' then
+    token = md_target
   end
-  local len = #line
-  local idx = math.max(1, math.min(col0 + 1, len))
-
-  if line:sub(idx, idx):match('%s') then
-    local next_nonws = line:find('%S', idx)
-    if not next_nonws then
-      return nil
-    end
-    idx = next_nonws
-  end
-
-  local s = idx
-  while s > 1 and not line:sub(s - 1, s - 1):match('%s') do
-    s = s - 1
-  end
-  local e = idx
-  while e < len and not line:sub(e + 1, e + 1):match('%s') do
-    e = e + 1
-  end
-
-  local token = line:sub(s, e)
 
   local stripped_leading_paren = false
   while token ~= '' do
@@ -163,6 +171,151 @@ local function extract_token_at(line, col0)
   return token ~= '' and token or nil
 end
 
+---@param line string
+---@param col0 integer
+---@return string|nil token, integer|nil start_idx, integer|nil end_idx
+local function extract_token_at(line, col0)
+  if line == '' then
+    return nil, nil, nil
+  end
+  local len = #line
+  local idx = math.max(1, math.min(col0 + 1, len))
+
+  if line:sub(idx, idx):match('%s') then
+    local next_nonws = line:find('%S', idx)
+    if not next_nonws then
+      return nil, nil, nil
+    end
+    idx = next_nonws
+  end
+
+  local s = idx
+  while s > 1 and not line:sub(s - 1, s - 1):match('%s') do
+    s = s - 1
+  end
+  local e = idx
+  while e < len and not line:sub(e + 1, e + 1):match('%s') do
+    e = e + 1
+  end
+
+  local token = strip_token_wrappers(line:sub(s, e))
+  return token, s, e
+end
+
+---@param byte integer
+---@return boolean
+local function is_ascii_token_byte(byte)
+  return byte > 0x20 and byte < 0x7f
+end
+
+---@param line string
+---@param col0 integer
+---@return string|nil token, integer|nil start_idx, integer|nil end_idx
+local function extract_ascii_token_at(line, col0)
+  if line == '' then
+    return nil, nil, nil
+  end
+  local len = #line
+  local idx = math.max(1, math.min(col0 + 1, len))
+
+  if not is_ascii_token_byte(line:byte(idx)) then
+    local found = nil
+    for i = idx, len do
+      if is_ascii_token_byte(line:byte(i)) then
+        found = i
+        break
+      end
+    end
+    if not found then
+      return nil, nil, nil
+    end
+    idx = found
+  end
+
+  local s = idx
+  while s > 1 and is_ascii_token_byte(line:byte(s - 1)) do
+    s = s - 1
+  end
+  local e = idx
+  while e < len and is_ascii_token_byte(line:byte(e + 1)) do
+    e = e + 1
+  end
+
+  local token = strip_token_wrappers(line:sub(s, e))
+  return token, s, e
+end
+
+---@param line string
+---@param after_idx integer|nil
+---@return integer|nil
+local function extract_trailing_lnum(line, after_idx)
+  if not after_idx or after_idx >= #line then
+    return nil
+  end
+  local rest = line:sub(after_idx + 1)
+  local l = rest:match('^%s+[Ll](%d+)%-[Ll]?%d+%f[^%w_]')
+    or rest:match('^%s+[Ll](%d+)%f[^%w_]')
+    or rest:match('^%s+%([Ll](%d+)%-[Ll]?%d+%)')
+    or rest:match('^%s+%([Ll](%d+)%)')
+  return l and tonumber(l) or nil
+end
+
+---@param token string|nil
+---@return integer|nil
+local function parse_standalone_line_ref(token)
+  if not token or token == '' then
+    return nil
+  end
+  local l = token:match('^[Ll](%d+)%-[Ll]?%d+$') or token:match('^[Ll](%d+)$')
+  return l and tonumber(l) or nil
+end
+
+---@param line string
+---@param before_idx integer|nil
+---@return string|nil
+local function extract_prev_token(line, before_idx)
+  if not before_idx or before_idx <= 1 then
+    return nil
+  end
+  local e = before_idx - 1
+  while e >= 1 and line:sub(e, e):match('%s') do
+    e = e - 1
+  end
+  if e < 1 then
+    return nil
+  end
+  local s = e
+  while s > 1 and not line:sub(s - 1, s - 1):match('%s') do
+    s = s - 1
+  end
+  local tok = strip_token_wrappers(line:sub(s, e))
+  if tok then
+    return tok
+  end
+  return nil
+end
+
+---@param line string
+---@param before_idx integer|nil
+---@return string|nil
+local function extract_prev_ascii_token(line, before_idx)
+  if not before_idx or before_idx <= 1 then
+    return nil
+  end
+  local e = before_idx - 1
+  while e >= 1 and not is_ascii_token_byte(line:byte(e)) do
+    e = e - 1
+  end
+  if e < 1 then
+    return nil
+  end
+  local s = e
+  while s > 1 and is_ascii_token_byte(line:byte(s - 1)) do
+    s = s - 1
+  end
+  return strip_token_wrappers(line:sub(s, e))
+end
+
 ---@param filepath string
 ---@param entry? MyTermEntry
 ---@return string|nil
@@ -170,6 +323,13 @@ local function try_resolve_variants(filepath, entry)
   local resolved = resolve_candidate_path(filepath, entry)
   if resolved then
     return resolved
+  end
+  -- Strip leading @ mention prefix (e.g., @path/to/file.lua)
+  if vim.startswith(filepath, '@') and #filepath > 1 then
+    resolved = resolve_candidate_path(filepath:sub(2), entry)
+    if resolved then
+      return resolved
+    end
   end
   -- Strip git diff a/ or b/ prefixes if needed
   if filepath:match('^[ab]/') then
@@ -236,14 +396,47 @@ function M.goto_file(buf, entry)
   local cursor = vim.api.nvim_win_get_cursor(cur_win)
   local logical_line, logical_col0 = yank.get_logical_line(buf, cursor[1], cursor[2])
 
-  local token = extract_token_at(logical_line, logical_col0)
+  local token, tok_s, tok_e = extract_token_at(logical_line, logical_col0)
   local raw_display = token or ''
 
   local resolved, lnum, col
-  if token then
-    local path_part, l, c = parse_path_location(token)
-    resolved = try_resolve_variants(path_part, entry)
-    lnum, col = l, c
+  local function resolve_token(tok, s_idx, e_idx)
+    if not tok then
+      return nil, nil, nil
+    end
+    local standalone_l = parse_standalone_line_ref(tok)
+    if standalone_l then
+      for _, prev in ipairs({ extract_prev_token(logical_line, s_idx), extract_prev_ascii_token(logical_line, s_idx) }) do
+        if prev then
+          local prev_path = parse_path_location(prev)
+          local prev_res = try_resolve_variants(prev_path, entry)
+          if prev_res then
+            return prev_res, standalone_l, nil
+          end
+        end
+      end
+    end
+    local path_part, l, c = parse_path_location(tok)
+    local res = try_resolve_variants(path_part, entry)
+    if res then
+      if not l then
+        l = extract_trailing_lnum(logical_line, e_idx)
+      end
+      return res, l, c
+    end
+    return nil, nil, nil
+  end
+
+  resolved, lnum, col = resolve_token(token, tok_s, tok_e)
+
+  if not resolved then
+    local ascii_tok, a_s, a_e = extract_ascii_token_at(logical_line, logical_col0)
+    if ascii_tok and ascii_tok ~= token then
+      resolved, lnum, col = resolve_token(ascii_tok, a_s, a_e)
+      if resolved and raw_display == '' then
+        raw_display = ascii_tok
+      end
+    end
   end
 
   if not resolved then

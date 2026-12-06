@@ -141,3 +141,89 @@ vim.keymap.set({ 'i', 's' }, '<C-b>', function()
     return '<C-b>'
   end
 end, { desc = 'Snippet: Jump prev placeholder', expr = true, silent = true })
+
+-- Yank file/line reference for AI CLIs (agy / claude)
+local function format_file_ref(buf, l1, l2)
+  local path = vim.api.nvim_buf_get_name(buf)
+  if not path or path == '' then
+    return nil
+  end
+
+  local norm_path = vim.fs.normalize(path)
+  local cwd = vim.fs.normalize(vim.fn.getcwd())
+  local rel = vim.fs.relpath(cwd, norm_path)
+  local display = (rel and rel ~= '' and not vim.startswith(rel, '..'))
+    and rel
+    or vim.fn.fnamemodify(norm_path, ':~')
+
+  local ref = '@' .. display
+  if l1 and l2 then
+    if l1 > l2 then
+      l1, l2 = l2, l1
+    end
+    if l1 == l2 then
+      ref = string.format('%s L%d', ref, l1)
+    else
+      ref = string.format('%s L%d-L%d', ref, l1, l2)
+    end
+  end
+  return ref
+end
+
+local function yank_file_ref(with_lines)
+  local reg = vim.v.register
+  if reg == nil or reg == '' or reg == '"' then
+    reg = ''
+  end
+
+  local l1, l2
+  if with_lines then
+    l1 = vim.fn.line('v')
+    l2 = vim.fn.line('.')
+    local esc = vim.api.nvim_replace_termcodes('<Esc>', true, false, true)
+    vim.api.nvim_feedkeys(esc, 'nx', false)
+  end
+
+  local ref = format_file_ref(0, l1, l2)
+  if not ref then
+    vim.notify('No file name for current buffer', vim.log.levels.WARN)
+    return
+  end
+
+  vim.fn.setreg(reg, ref, 'c')
+  if reg == '' then
+    vim.fn.setreg('0', ref, 'c')
+    local cb = vim.o.clipboard or ''
+    if cb:find('unnamedplus', 1, true) then
+      pcall(vim.fn.setreg, '+', ref, 'c')
+    end
+    if cb:find('unnamed', 1, true) then
+      pcall(vim.fn.setreg, '*', ref, 'c')
+    end
+  end
+
+  vim.notify('Yanked ref: ' .. ref, vim.log.levels.INFO)
+end
+
+vim.keymap.set('n', '<Leader>y', function()
+  yank_file_ref(false)
+end, { silent = true, desc = 'Yank file reference (@path)' })
+
+vim.keymap.set('x', '<Leader>y', function()
+  yank_file_ref(true)
+end, { silent = true, desc = 'Yank file/line range reference (@path Lstart-Lend)' })
+
+vim.api.nvim_create_user_command('YankRef', function(opts)
+  if opts.range > 0 then
+    local ref = format_file_ref(0, opts.line1, opts.line2)
+    if not ref then
+      vim.notify('No file name for current buffer', vim.log.levels.WARN)
+      return
+    end
+    vim.fn.setreg('', ref, 'c')
+    vim.fn.setreg('0', ref, 'c')
+    vim.notify('Yanked ref: ' .. ref, vim.log.levels.INFO)
+  else
+    yank_file_ref(false)
+  end
+end, { range = true, desc = 'Yank file or line range reference (@path)' })

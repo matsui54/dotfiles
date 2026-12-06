@@ -14,7 +14,7 @@ local augroup = vim.api.nvim_create_augroup('my_term_editor', { clear = true })
 ---@field origin_win integer|nil
 ---@field origin_was_term_mode boolean
 ---@field origin_term_entry MyTermEntry|nil
----@field is_cmdline boolean
+---@field edit_kind 'cmdline'|'prompt'|'normal'
 
 local sessions_by_buf = {} ---@type table<integer, MyTermEditorSession>
 local active_sessions = {} ---@type table<MyTermEditorSession, boolean>
@@ -56,6 +56,16 @@ function M.env()
   }
 end
 
+local GIT_EDITOR_FILES = {
+  COMMIT_EDITMSG = true,
+  MERGE_MSG = true,
+  TAG_EDITMSG = true,
+  SQUASH_MSG = true,
+  NOTES_EDITMSG = true,
+  ['git-rebase-todo'] = true,
+  ['addp-hunk-edit.diff'] = true,
+}
+
 ---@param files string[]
 ---@return boolean
 local function is_zsh_cmdline_files(files)
@@ -66,6 +76,122 @@ local function is_zsh_cmdline_files(files)
     end
   end
   return false
+end
+
+---@param norm_path string
+---@return boolean
+local function is_in_temp_dir(norm_path)
+  local tmp_dirs = { '/tmp', '/var/tmp', '/private/tmp', '/dev/shm' }
+  for _, env_key in ipairs({ 'TMPDIR', 'TEMP', 'TMP' }) do
+    local v = vim.env[env_key]
+    if type(v) == 'string' and v ~= '' then
+      tmp_dirs[#tmp_dirs + 1] = vim.fs.normalize(v)
+    end
+  end
+  for _, dir in ipairs(tmp_dirs) do
+    local base = dir:gsub('/+$', '')
+    if base ~= '' and vim.startswith(norm_path, base .. '/') then
+      return true
+    end
+  end
+  return false
+end
+
+---@param text string|nil
+---@return boolean
+local function matches_ai_cli_name(text)
+  if type(text) ~= 'string' or text == '' then
+    return false
+  end
+  local lower = text:lower()
+  for _, name in ipairs({ 'agy', 'antigravity', 'claude', 'codex', 'gemini' }) do
+    if lower:find(name, 1, true) then
+      return true
+    end
+  end
+  return false
+end
+
+---@param entry MyTermEntry|nil
+---@return boolean
+local function is_ai_cli_term(entry)
+  if not entry then
+    return false
+  end
+  local cmd0 = type(entry.cmd) == 'table' and entry.cmd[1] or entry.cmd
+  if matches_ai_cli_name(cmd0) or matches_ai_cli_name(entry.last_cmd) or matches_ai_cli_name(entry.name) then
+    return true
+  end
+  if entry.running and type(entry.job_id) == 'number' and entry.job_id > 0 then
+    local ok_pid, pid = pcall(vim.fn.jobpid, entry.job_id)
+    if ok_pid and type(pid) == 'number' and pid > 0 then
+      local uv = vim.uv or vim.loop
+      local task_dir = '/proc/' .. tostring(pid) .. '/task'
+      local handle = uv.fs_scandir(task_dir)
+      if handle then
+        while true do
+          local tid = uv.fs_scandir_next(handle)
+          if not tid then
+            break
+          end
+          local f = io.open(task_dir .. '/' .. tid .. '/children', 'r')
+          if f then
+            local children = f:read('*a')
+            f:close()
+            for cpid in (children or ''):gmatch('%d+') do
+              local cf = io.open('/proc/' .. cpid .. '/comm', 'r')
+              if cf then
+                local comm = vim.trim(cf:read('*a') or '')
+                cf:close()
+                if matches_ai_cli_name(comm) then
+                  return true
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  return false
+end
+
+---@param files string[]
+---@param origin_term_entry MyTermEntry|nil
+---@return 'cmdline'|'prompt'|'normal'
+local function detect_edit_kind(files, origin_term_entry)
+  if is_zsh_cmdline_files(files) then
+    return 'cmdline'
+  end
+
+  local ai_term = is_ai_cli_term(origin_term_entry)
+  for _, f in ipairs(files or {}) do
+    local p = vim.fs.normalize(f)
+    local base = vim.fn.fnamemodify(p, ':t')
+    if GIT_EDITOR_FILES[base] or p:find('/%.git/', 1, false) then
+      return 'normal'
+    end
+
+    local lower_base = base:lower()
+    local lower_path = p:lower()
+    if lower_base:find('claude%-prompt') or lower_base:find('tmpclaude') or lower_base:find('agy%-prompt') then
+      return 'prompt'
+    end
+
+    if is_in_temp_dir(p) then
+      if lower_base:match('%.md$') or lower_base:match('%.txt$') then
+        return 'prompt'
+      end
+      if matches_ai_cli_name(lower_path) or lower_base:find('prompt', 1, true) then
+        return 'prompt'
+      end
+      if ai_term then
+        return 'prompt'
+      end
+    end
+  end
+
+  return 'normal'
 end
 
 local function ensure_non_floating_win()
@@ -137,16 +263,19 @@ end
 
 ---@param buf integer
 ---@param session MyTermEditorSession
----@param is_cmdline boolean
-local function attach_session_buf(buf, session, is_cmdline)
+---@param edit_kind 'cmdline'|'prompt'|'normal'
+local function attach_session_buf(buf, session, edit_kind)
   if not buf or not vim.api.nvim_buf_is_valid(buf) then
     return
   end
   if vim.bo[buf].buftype == '' then
     vim.bo[buf].bufhidden = 'wipe'
   end
-  if is_cmdline then
+  if edit_kind == 'cmdline' or edit_kind == 'prompt' then
     vim.bo[buf].swapfile = false
+  end
+  if edit_kind == 'prompt' and vim.bo[buf].filetype == '' then
+    vim.bo[buf].filetype = 'markdown'
   end
 
   if not session.bufs[buf] then
@@ -244,7 +373,7 @@ function M.handle_request(req)
     return { wait = false, code = 0 }
   end
 
-  local is_cmdline = is_zsh_cmdline_files(files)
+  local edit_kind = detect_edit_kind(files, origin_term_entry)
   ensure_non_floating_win()
 
   local session = {
@@ -256,42 +385,52 @@ function M.handle_request(req)
     origin_win = origin_win,
     origin_was_term_mode = origin_was_term_mode,
     origin_term_entry = origin_term_entry,
-    is_cmdline = is_cmdline,
+    edit_kind = edit_kind,
   }
   active_sessions[session] = true
 
+  local function compute_split_height(kind)
+    local win_h = vim.api.nvim_win_get_height(0)
+    local max_h = (kind == 'prompt') and 12 or 6
+    return math.min(max_h, math.max(3, math.floor(win_h / 2)))
+  end
+
   local first_win = nil
   if #files == 0 then
-    if is_cmdline then
-      local h = math.min(6, math.max(3, math.floor(vim.api.nvim_win_get_height(0) / 2)))
-      vim.cmd('aboveleft ' .. h .. 'new')
+    if edit_kind == 'cmdline' or edit_kind == 'prompt' then
+      local h = compute_split_height(edit_kind)
+      vim.cmd('noswapfile aboveleft ' .. h .. 'new')
     else
       vim.cmd('vnew')
     end
     first_win = vim.api.nvim_get_current_win()
-    attach_session_buf(vim.api.nvim_get_current_buf(), session, is_cmdline)
+    attach_session_buf(vim.api.nvim_get_current_buf(), session, edit_kind)
     run_cmds(cmds)
   else
     for idx, file in ipairs(files) do
       local escaped = vim.fn.fnameescape(file)
       if idx == 1 then
-        if is_cmdline then
-          local h = math.min(6, math.max(3, math.floor(vim.api.nvim_win_get_height(0) / 2)))
-          vim.cmd('aboveleft ' .. h .. 'split ' .. escaped)
+        if edit_kind == 'cmdline' or edit_kind == 'prompt' then
+          local h = compute_split_height(edit_kind)
+          vim.cmd('noswapfile aboveleft ' .. h .. 'split ' .. escaped)
         else
           vim.cmd('vsplit ' .. escaped)
         end
         first_win = vim.api.nvim_get_current_win()
-        attach_session_buf(vim.api.nvim_get_current_buf(), session, is_cmdline)
+        attach_session_buf(vim.api.nvim_get_current_buf(), session, edit_kind)
         run_cmds(cmds)
       else
         vim.cmd('split ' .. escaped)
-        attach_session_buf(vim.api.nvim_get_current_buf(), session, is_cmdline)
+        attach_session_buf(vim.api.nvim_get_current_buf(), session, edit_kind)
       end
     end
   end
 
   if first_win and vim.api.nvim_win_is_valid(first_win) then
+    if edit_kind == 'prompt' then
+      vim.wo[first_win].wrap = true
+      vim.wo[first_win].linebreak = true
+    end
     pcall(vim.api.nvim_set_current_win, first_win)
   end
 
