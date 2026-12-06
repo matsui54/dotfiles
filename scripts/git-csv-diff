@@ -10,6 +10,7 @@ Features:
 - Prefixes headers with Excel column letters (A, B, ..., Z, AA, AB...)
 - Aligns columns across diffs to detect inserted, deleted, renamed, and moved columns
   without cascading false diffs across shifted columns
+- Displays a top-level diff statistics summary for added, deleted, and modified rows/columns
 - Pins user-specified key columns (CSV_KEYS="A,B" or "1,2" or "ID,案件名") on the left
 - Collapses unchanged columns into "..." so both cell updates (->) and added/deleted rows (+++/---)
   remain compact on a single horizontal line
@@ -932,6 +933,79 @@ def build_column_plan(
     return plan
 
 
+def print_diff_stats(
+    ops: List[Tuple[str, Optional[int], Optional[int]]],
+    aligned_cols: List[AlignedCol],
+    changed_cols: Set[int],
+    old_row_count: int,
+    new_row_count: int,
+    old_num_cols: int,
+    new_num_cols: int,
+) -> None:
+    """Print top-level added/deleted/modified row and column summary counts."""
+    rows_added = 0
+    rows_deleted = 0
+    rows_modified = 0
+    for op, _, _ in ops:
+        if op == "equal":
+            continue
+        if op == "insert":
+            rows_added += 1
+        elif op == "delete":
+            rows_deleted += 1
+        else:
+            rows_modified += 1
+
+    cols_added = 0
+    cols_deleted = 0
+    cols_schema_changed = 0
+    cols_changed_non_ins_del = 0
+    for c, col in enumerate(aligned_cols):
+        if col.kind == "insert":
+            cols_added += 1
+        elif col.kind == "delete":
+            cols_deleted += 1
+        else:
+            if col.kind != "equal":
+                cols_schema_changed += 1
+            if c in changed_cols:
+                cols_changed_non_ins_del += 1
+
+    if rows_modified == 0 and cols_schema_changed == 0 and cols_added == 0 and cols_deleted == 0:
+        cols_modified = 0
+    else:
+        cols_modified = cols_changed_non_ins_del
+
+    if (
+        rows_added == 0
+        and rows_deleted == 0
+        and rows_modified == 0
+        and cols_added == 0
+        and cols_deleted == 0
+        and cols_modified == 0
+    ):
+        return
+
+    def fmt_add(n: int) -> str:
+        return f"{GREEN}+{n}{RESET}" if n > 0 else f"{DIM}+0{RESET}"
+
+    def fmt_del(n: int) -> str:
+        return f"{RED}-{n}{RESET}" if n > 0 else f"{DIM}-0{RESET}"
+
+    def fmt_mod(n: int) -> str:
+        return f"{YELLOW}~{n}{RESET}" if n > 0 else f"{DIM}~0{RESET}"
+
+    row_total = f"{new_row_count}" if old_row_count == new_row_count else f"{old_row_count}->{new_row_count}"
+    col_total = f"{new_num_cols}" if old_num_cols == new_num_cols else f"{old_num_cols}->{new_num_cols}"
+    print(
+        f"{BOLD}Stats:{RESET} "
+        f"Rows {fmt_add(rows_added)} {fmt_del(rows_deleted)} {fmt_mod(rows_modified)} "
+        f"{DIM}({row_total}) |{RESET} "
+        f"Cols {fmt_add(cols_added)} {fmt_del(cols_deleted)} {fmt_mod(cols_modified)} "
+        f"{DIM}({col_total}){RESET}"
+    )
+
+
 def print_column_summary(
     aligned_cols: List[AlignedCol], is_whole_file_diff: bool
 ) -> bool:
@@ -1278,6 +1352,15 @@ def main() -> None:
         f"{DIM}(headers={header_count}, keys=[{key_names}]){RESET}{BOLD}{CYAN} ==={RESET}"
     )
 
+    print_diff_stats(
+        ops,
+        aligned_cols,
+        changed_cols,
+        len(old_data),
+        len(new_data),
+        old_num_cols,
+        new_num_cols,
+    )
     has_col_changes = print_column_summary(aligned_cols, is_whole_file_diff)
     render_table(
         aligned_cols,
