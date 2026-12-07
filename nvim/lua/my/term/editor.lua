@@ -1,4 +1,5 @@
 local store = require('my.term.store')
+local window = require('my.term.window')
 
 local M = {}
 
@@ -313,25 +314,78 @@ local function run_cmds(cmds)
   end
 end
 
+---@param cur_tab integer
+---@return integer|nil
+local function find_normal_win(cur_tab)
+  local target = store.get_last_normal_win(cur_tab)
+  if target and vim.api.nvim_win_is_valid(target) then
+    local tcfg = vim.api.nvim_win_get_config(target)
+    local tfloat = tcfg and tcfg.relative and tcfg.relative ~= ''
+    local tbuf = vim.api.nvim_win_get_buf(target)
+    if not tfloat and not vim.wo[target].winfixbuf and not store.is_term_buf(tbuf) then
+      return target
+    end
+  end
+
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(cur_tab)) do
+    if vim.api.nvim_win_is_valid(w) then
+      local wcfg = vim.api.nvim_win_get_config(w)
+      local wfloat = wcfg and wcfg.relative and wcfg.relative ~= ''
+      local wbuf = vim.api.nvim_win_get_buf(w)
+      if not wfloat and not vim.wo[w].winfixbuf and not store.is_term_buf(wbuf) then
+        return w
+      end
+    end
+  end
+
+  return nil
+end
+
 ---@param files string[]
 ---@param cmds string[]|nil
-local function handle_nonblocking(files, cmds)
+---@param origin_term_entry? MyTermEntry
+---@param open_mode? 'edit'|'split'|'vsplit'|'tab'
+local function handle_nonblocking(files, cmds, origin_term_entry, open_mode)
   local cur_win = vim.api.nvim_get_current_win()
   local cur_tab = vim.api.nvim_get_current_tabpage()
-  local cur_buf = vim.api.nvim_win_get_buf(cur_win)
   local cur_cfg = vim.api.nvim_win_get_config(cur_win)
   local is_float = cur_cfg and cur_cfg.relative and cur_cfg.relative ~= ''
 
-  local target = store.get_last_normal_win(cur_tab)
-  if target and vim.api.nvim_win_is_valid(target) then
-    vim.api.nvim_set_current_win(target)
-  elseif is_float then
-    ensure_non_floating_win()
-    if store.is_term_buf(vim.api.nvim_get_current_buf()) or vim.wo.winfixbuf then
-      vim.cmd('topleft vsplit')
+  if open_mode == 'tab' and files and #files > 0 then
+    if is_float and origin_term_entry then
+      window.hide_win(cur_win, origin_term_entry)
     end
-  elseif store.is_term_buf(cur_buf) or vim.wo.winfixbuf then
-    vim.cmd('topleft vsplit')
+    for idx, file in ipairs(files) do
+      vim.cmd('tabedit ' .. vim.fn.fnameescape(file))
+      if idx == 1 then
+        run_cmds(cmds)
+      end
+    end
+    return
+  end
+
+  local target = find_normal_win(cur_tab)
+  if target then
+    if is_float and origin_term_entry then
+      window.hide_win(cur_win, origin_term_entry)
+    end
+    vim.api.nvim_set_current_win(target)
+  else
+    if is_float then
+      if origin_term_entry then
+        window.hide_win(cur_win, origin_term_entry)
+      end
+      ensure_non_floating_win()
+    end
+    local w0 = vim.api.nvim_get_current_win()
+    local b0 = vim.api.nvim_win_get_buf(w0)
+    if store.is_term_buf(b0) or vim.wo[w0].winfixbuf then
+      if not files or #files == 0 then
+        vim.cmd('topleft vnew')
+      else
+        vim.cmd('topleft vsplit')
+      end
+    end
   end
 
   if not files or #files == 0 then
@@ -339,18 +393,19 @@ local function handle_nonblocking(files, cmds)
     return
   end
 
+  local multi_cmd = (open_mode == 'vsplit') and 'vsplit ' or 'split '
   for idx, file in ipairs(files) do
     local escaped = vim.fn.fnameescape(file)
     if idx == 1 then
       vim.cmd('edit ' .. escaped)
       run_cmds(cmds)
     else
-      vim.cmd('split ' .. escaped)
+      vim.cmd(multi_cmd .. escaped)
     end
   end
 end
 
----@param req { chan_id?: integer, files?: string[], cmds?: string[], wait?: boolean, cwd?: string }
+---@param req { chan_id?: integer, files?: string[], cmds?: string[], wait?: boolean, cwd?: string, open_mode?: 'edit'|'split'|'vsplit'|'tab' }
 ---@return { wait: boolean, code?: integer }
 function M.handle_request(req)
   M.setup()
@@ -369,7 +424,7 @@ function M.handle_request(req)
   end
 
   if req.wait == false then
-    handle_nonblocking(files, cmds)
+    handle_nonblocking(files, cmds, origin_term_entry, req.open_mode)
     return { wait = false, code = 0 }
   end
 
