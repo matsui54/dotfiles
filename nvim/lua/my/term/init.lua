@@ -103,6 +103,16 @@ local function attach_buf_keymaps(buf, entry)
     end
     return 'q'
   end, { expr = true, nowait = true, desc = 'Term: close exited terminal' })
+
+  map('n', '<C-o>', function()
+    local e = store.get(entry.id) or entry
+    if e and e.running and e.job_id and e.job_id > 0 then
+      pcall(vim.api.nvim_chan_send, e.job_id, '\x0f')
+      return
+    end
+    local key = vim.api.nvim_replace_termcodes('<C-o>', true, false, true)
+    vim.api.nvim_feedkeys(key, 'n', false)
+  end, { desc = 'Term: send Ctrl-O to terminal without leaving normal mode' })
 end
 
 ---@param win integer
