@@ -341,6 +341,344 @@ local function try_resolve_variants(filepath, entry)
   return nil
 end
 
+local BOX_CHARS = { '│', '╭', '╮', '╰', '╯', '─', '┌', '┐', '└', '┘', '├', '┤' }
+
+local DIFF_HEADER_VERBS = {
+  'writing to',
+  'replacing in',
+  'edited',
+  'editing',
+  'edit',
+  'updated',
+  'updating',
+  'update',
+  'created',
+  'creating',
+  'create',
+  'written',
+  'writing',
+  'write',
+  'modified',
+  'modifying',
+  'modify',
+  'replaced',
+  'replacing',
+  'replace',
+  'patched',
+  'patching',
+  'patch',
+  'deleted',
+  'deleting',
+  'added',
+  'file:',
+}
+
+---@param line string
+---@return string
+local function strip_box_chars(line)
+  local s = line
+  for _, ch in ipairs(BOX_CHARS) do
+    s = s:gsub(ch, ' ')
+  end
+  return s
+end
+
+---@param line string
+---@return string
+local function strip_box_edges(line)
+  local s = line:gsub('^%s*│', ''):gsub('│%s*$', '')
+  s = s:gsub('│', '|')
+  return s
+end
+
+---@param line string
+---@return integer|nil
+local function parse_numbered_diff_line(line)
+  if not line or line == '' then
+    return nil
+  end
+  local s = strip_box_edges(line)
+
+  -- Two-column line numbers (old_lnum new_lnum): prefer new_lnum
+  local _, new_num = s:match('^%s*(%d+)%s+(%d+)%s*|%s*')
+  if new_num then
+    return tonumber(new_num)
+  end
+  _, new_num = s:match('^%s*(%d+)%s+(%d+)%s+[%+%-]')
+  if new_num then
+    return tonumber(new_num)
+  end
+  _, new_num = s:match('^%s*(%d+)%s+(%d+)%s%s+')
+  if new_num then
+    return tonumber(new_num)
+  end
+  _, new_num = s:match('^%s*(%d+)%s+(%d+)%s*$')
+  if new_num then
+    return tonumber(new_num)
+  end
+
+  -- Pipe/vertical-bar separated single line number (e.g. "  10 | +code" or "  10 │ -code")
+  local num = s:match('^%s*(%d+)%s*|%s*[%+%- ]')
+  if num then
+    return tonumber(num)
+  end
+  num = s:match('^%s*(%d+)%s*|%s*$')
+  if num then
+    return tonumber(num)
+  end
+
+  -- Single line number (Claude Code / Codex / Gemini Ink boxes)
+  num = s:match('^%s*(%d+)%s+[%+%-]')
+  if num then
+    return tonumber(num)
+  end
+  num = s:match('^%s*(%d+)%s%s+')
+  if num then
+    return tonumber(num)
+  end
+  num = s:match('^%s*(%d+)%s*$')
+  if num then
+    return tonumber(num)
+  end
+
+  return nil
+end
+
+---@param line string
+---@return string[]
+local function extract_diff_header_candidates(line)
+  local candidates = {}
+  local seen = {}
+  local function add(c)
+    if type(c) ~= 'string' or c == '' then
+      return
+    end
+    local cleaned = strip_token_wrappers(vim.trim(c))
+    if cleaned and cleaned ~= '' and not seen[cleaned] then
+      seen[cleaned] = true
+      candidates[#candidates + 1] = cleaned
+    end
+  end
+
+  -- Unified diff headers
+  local plus_path = line:match('^%+%+%+%s+([^\t]+)')
+  if plus_path and vim.trim(plus_path) ~= '/dev/null' then
+    add(plus_path)
+  end
+  local git_b = line:match('^diff %-%-git %S+ (%S+)')
+  if git_b then
+    add(git_b)
+  end
+
+  -- Claude Code: "⏺ Update(path/to/file)" / "● Create(path/to/file)"
+  if line:find('⏺', 1, true) or line:find('●', 1, true) then
+    for inside in line:gmatch('[%w_%-]+%(([^%(%)]+)%)') do
+      add(inside)
+    end
+  end
+
+  -- Codex CLI: "• Edited path (+3 -1)" / "  └ path (+3 -1)"
+  local codex_single = line:match('•%s+%w+%s+(.-)%s+%(%+%d')
+  if codex_single and not codex_single:match('^%d+%s+files?$') then
+    add(codex_single)
+  end
+  local codex_sub = line:match('└%s+(.-)%s+%(%+%d')
+  if codex_sub then
+    add(codex_sub)
+  end
+
+  -- Box-bordered or generic AI CLI headers (Gemini / agy / etc.)
+  local stripped = strip_box_chars(line)
+
+  -- Tool call style: edit_file(path), WriteFile(path), etc.
+  for inside in stripped:gmatch('[%w_%-]+%(([^%(%)%s]+)%)') do
+    add(inside)
+  end
+
+  -- Verb + path style: "Writing to path", "Replacing in path", "Edited path", "File: path"
+  local lower = stripped:lower()
+  for _, verb in ipairs(DIFF_HEADER_VERBS) do
+    local search_pos = 1
+    while true do
+      local vs, ve = lower:find(verb, search_pos, true)
+      if not vs then
+        break
+      end
+      local prev_ok = (vs == 1) or (not lower:sub(vs - 1, vs - 1):match('[%w_]'))
+      local next_ch = lower:sub(ve + 1, ve + 1)
+      local next_ok = (next_ch == '' or next_ch:match('%s'))
+      if prev_ok and next_ok then
+        local rest = stripped:sub(ve + 1)
+        local tok = rest:match('^%s+(%S+)')
+        if tok then
+          add(tok)
+        end
+      end
+      search_pos = ve + 1
+    end
+  end
+
+  return candidates
+end
+
+---@param lines string[]
+---@param entry? MyTermEntry
+---@return string|nil resolved, integer|nil lnum
+local function parse_unified_diff(lines, entry)
+  local n = #lines
+  if n == 0 then
+    return nil, nil
+  end
+
+  local cur_line = lines[n]
+  local hunk_idx = nil
+  local new_start = nil
+
+  local _, ns = cur_line:match('^@@%s+%-(%d+),?%d*%s+%+(%d+),?%d*%s+@@')
+  if ns then
+    hunk_idx = n
+    new_start = tonumber(ns)
+  else
+    local ch = cur_line:sub(1, 1)
+    if ch ~= '+' and ch ~= '-' and ch ~= ' ' then
+      return nil, nil
+    end
+    if vim.startswith(cur_line, '+++ ') or vim.startswith(cur_line, '--- ') then
+      return nil, nil
+    end
+
+    for i = n - 1, 1, -1 do
+      local l = lines[i]
+      local _, h_ns = l:match('^@@%s+%-(%d+),?%d*%s+%+(%d+),?%d*%s+@@')
+      if h_ns then
+        hunk_idx = i
+        new_start = tonumber(h_ns)
+        break
+      end
+      if vim.startswith(l, 'diff --git ') or vim.startswith(l, '+++ ') or vim.startswith(l, '--- ') then
+        return nil, nil
+      end
+      local c = l:sub(1, 1)
+      if l ~= '' and c ~= '+' and c ~= '-' and c ~= ' ' and c ~= '\\' then
+        return nil, nil
+      end
+    end
+  end
+
+  if not hunk_idx or not new_start then
+    return nil, nil
+  end
+
+  local target_lnum = new_start
+  if hunk_idx < n then
+    local cur_new = new_start
+    for i = hunk_idx + 1, n do
+      local l = lines[i]
+      local c = l:sub(1, 1)
+      if i == n then
+        target_lnum = cur_new
+        break
+      end
+      if c == ' ' or c == '+' or l == '' then
+        cur_new = cur_new + 1
+      end
+    end
+  end
+
+  local minus_fallback = nil
+  for i = hunk_idx - 1, 1, -1 do
+    local l = lines[i]
+    local plus_p = l:match('^%+%+%+%s+([^\t]+)')
+    if plus_p then
+      plus_p = vim.trim(plus_p)
+      if plus_p ~= '/dev/null' then
+        local res = try_resolve_variants(plus_p, entry)
+        if res then
+          return res, target_lnum
+        end
+      end
+    end
+    local minus_p = l:match('^%-%-%-%s+([^\t]+)')
+    if minus_p then
+      minus_p = vim.trim(minus_p)
+      if minus_p ~= '/dev/null' and not minus_fallback then
+        minus_fallback = minus_p
+      end
+    end
+    local git_a, git_b = l:match('^diff %-%-git (%S+) (%S+)')
+    if git_b then
+      local res = try_resolve_variants(git_b, entry)
+        or (minus_fallback and try_resolve_variants(minus_fallback, entry))
+        or try_resolve_variants(git_a, entry)
+      if res then
+        return res, target_lnum
+      end
+      break
+    end
+  end
+
+  if minus_fallback then
+    local res = try_resolve_variants(minus_fallback, entry)
+    if res then
+      return res, target_lnum
+    end
+  end
+
+  return nil, nil
+end
+
+---@param lines string[]
+---@param entry? MyTermEntry
+---@return string|nil resolved, integer|nil lnum
+local function parse_numbered_diff(lines, entry)
+  local n = #lines
+  if n == 0 then
+    return nil, nil
+  end
+
+  local lnum = parse_numbered_diff_line(lines[n])
+  if not lnum or lnum <= 0 then
+    return nil, nil
+  end
+
+  for i = n - 1, 1, -1 do
+    local candidates = extract_diff_header_candidates(lines[i])
+    for _, cand in ipairs(candidates) do
+      local path_part = parse_path_location(cand)
+      local res = try_resolve_variants(path_part, entry)
+      if res then
+        return res, lnum
+      end
+    end
+  end
+
+  return nil, nil
+end
+
+---@param buf integer
+---@param row1 integer
+---@param logical_line string
+---@param entry? MyTermEntry
+---@return string|nil resolved, integer|nil lnum
+local function resolve_diff_location(buf, row1, logical_line, entry)
+  local max_search = 500
+  local start0 = math.max(0, row1 - max_search - 1)
+  local lines = vim.api.nvim_buf_get_lines(buf, start0, row1, false)
+  if #lines == 0 then
+    return nil, nil
+  end
+  if type(logical_line) == 'string' and logical_line ~= '' then
+    lines[#lines] = logical_line
+  end
+
+  local res, lnum = parse_unified_diff(lines, entry)
+  if res then
+    return res, lnum
+  end
+
+  return parse_numbered_diff(lines, entry)
+end
+
 ---@param cur_win integer
 ---@param cur_tab integer
 ---@param entry? MyTermEntry
@@ -394,7 +732,7 @@ function M.goto_file(buf, entry)
   local cur_win = vim.api.nvim_get_current_win()
   local cur_tab = vim.api.nvim_get_current_tabpage()
   local cursor = vim.api.nvim_win_get_cursor(cur_win)
-  local logical_line, logical_col0 = yank.get_logical_line(buf, cursor[1], cursor[2])
+  local logical_line, logical_col0, logical_start_row1 = yank.get_logical_line(buf, cursor[1], cursor[2])
 
   local token, tok_s, tok_e = extract_token_at(logical_line, logical_col0)
   local raw_display = token or ''
@@ -450,6 +788,15 @@ function M.goto_file(buf, entry)
       if resolved then
         lnum, col = l, c
       end
+    end
+  end
+
+  if not resolved then
+    local diff_res, diff_lnum = resolve_diff_location(buf, logical_start_row1 or cursor[1], logical_line, entry)
+    if diff_res then
+      resolved = diff_res
+      lnum = diff_lnum
+      col = nil
     end
   end
 
