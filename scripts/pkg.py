@@ -209,16 +209,42 @@ def install_neovim_source(
 
     print(
         f"[{pkg.name}] Building Neovim ({target_version}) with "
-        f"'make CMAKE_BUILD_TYPE=Release CMAKE_INSTALL_PREFIX={dest_prefix} install'..."
+        f"'make CMAKE_BUILD_TYPE=Release CMAKE_INSTALL_PREFIX={dest_prefix}'..."
     )
     env = os.environ.copy()
     env["PATH"] = f"{BIN_DIR}:{env.get('PATH', '')}"
     subprocess.run(
-        ["make", "CMAKE_BUILD_TYPE=Release", f"CMAKE_INSTALL_PREFIX={dest_prefix}", "install"],
+        ["make", "CMAKE_BUILD_TYPE=Release", f"CMAKE_INSTALL_PREFIX={dest_prefix}"],
         cwd=src_dir,
         env=env,
         check=True,
     )
+
+    LOCAL_DIR.mkdir(parents=True, exist_ok=True)
+    staging_root = LOCAL_DIR / f".tmp_{pkg.name}_{os.getpid()}"
+    staged_prefix = staging_root / dest_prefix.relative_to(dest_prefix.anchor)
+    try:
+        if staging_root.exists():
+            shutil.rmtree(staging_root)
+        install_env = env.copy()
+        install_env["DESTDIR"] = str(staging_root)
+        print(f"[{pkg.name}] Installing Neovim cleanly into {dest_prefix}...")
+        subprocess.run(
+            ["make", "CMAKE_BUILD_TYPE=Release", f"CMAKE_INSTALL_PREFIX={dest_prefix}", "install"],
+            cwd=src_dir,
+            env=install_env,
+            check=True,
+        )
+        staged_bin = staged_prefix / "bin" / "nvim"
+        if not staged_bin.exists():
+            raise RuntimeError(f"[{pkg.name}] Staged binary not found at {staged_bin}")
+
+        if dest_prefix.exists():
+            shutil.rmtree(dest_prefix)
+        staged_prefix.rename(dest_prefix)
+    finally:
+        if staging_root.exists():
+            shutil.rmtree(staging_root, ignore_errors=True)
 
     link_executable(nvim_bin, "nvim")
     return target_version
