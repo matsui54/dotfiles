@@ -50,4 +50,13 @@ require("lazy").setup({
   install = { colorscheme = { "shirotelin" } },
   checker = { enabled = false },
   change_detection = { enabled = false },
+  performance = {
+    rtp = {
+      disabled_plugins = {
+        -- lazy.nvim loads plugin/dir.lua before plugin/netrwPlugin.vim,
+        -- letting netrw re-register FileExplorer after dir.lua clears it.
+        "netrwPlugin",
+      },
+    },
+  },
 })
