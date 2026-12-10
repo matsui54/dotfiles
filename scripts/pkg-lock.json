@@ -51,8 +51,8 @@
     "version": "v26.14.0"
   },
   "nvim": {
-    "commit": "96097f57c767ade032da024a1be55686e8c4badd",
-    "version": "v0.12.7"
+    "commit": "16d7f0183c8213197910de9c444f7e918d30cf30",
+    "version": "v0.13.0"
   },
   "nvim-bin": {
     "old_glibc": {
