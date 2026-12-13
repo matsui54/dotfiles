@@ -6,6 +6,7 @@ Package definitions and custom recipes for user-space package manager.
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -77,9 +78,27 @@ def resolve_go() -> ArchiveSpec:
     raise RuntimeError(f"No linux-amd64 archive found in Go release {version}")
 
 
+def _is_valid_sha256(value: Optional[str]) -> bool:
+    return (
+        bool(value)
+        and len(value) == 64
+        and all(c in "0123456789abcdef" for c in value.lower())
+    )
+
+
 def resolve_node() -> ArchiveSpec:
     releases = fetch_json("https://nodejs.org/dist/index.json")
-    latest_lts = next((r for r in releases if r.get("lts")), releases[0])
+    latest_lts = next(
+        (r for r in releases if r.get("lts") and "linux-x64" in r.get("files", [])),
+        None,
+    )
+    if latest_lts is None:
+        latest_lts = next(
+            (r for r in releases if "linux-x64" in r.get("files", [])),
+            None,
+        )
+    if latest_lts is None:
+        raise RuntimeError("No linux-x64 Node.js release found")
     version = latest_lts["version"]
     filename = f"node-{version}-linux-x64.tar.xz"
     url = f"https://nodejs.org/dist/{version}/{filename}"
@@ -88,8 +107,12 @@ def resolve_node() -> ArchiveSpec:
         for line in resp.read().decode("utf-8").splitlines():
             parts = line.split()
             if len(parts) == 2 and parts[1] == filename:
-                sha256 = parts[0]
+                sha256 = parts[0].lower()
                 break
+    if not _is_valid_sha256(sha256):
+        raise RuntimeError(
+            f"Failed to find valid SHA256 for {filename} in Node.js {version} SHASUMS256.txt"
+        )
     return ArchiveSpec(version=version, url=url, size=0, sha256=sha256)
 
 
@@ -236,8 +259,24 @@ def install_neovim_source(
             ["git", "fetch", "--tags", "--force", "origin"], cwd=src_dir, check=True
         )
 
+    has_commit = (
+        subprocess.run(
+            ["git", "cat-file", "-e", f"{target_commit}^{{commit}}"],
+            cwd=src_dir,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ).returncode
+        == 0
+    )
+    if not has_commit:
+        subprocess.run(
+            ["git", "fetch", "--force", "origin", target_commit],
+            cwd=src_dir,
+            check=True,
+        )
+
     print(f"[{pkg.name}] Checking out locked commit {target_commit[:12]} ({target_version})...")
-    subprocess.run(["git", "checkout", "--detach", target_commit], cwd=src_dir, check=True)
+    subprocess.run(["git", "checkout", "--detach", "--force", target_commit], cwd=src_dir, check=True)
     actual_head = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=src_dir, text=True
     ).strip()
@@ -246,12 +285,16 @@ def install_neovim_source(
             f"[{pkg.name}] Commit verification failed! Expected {target_commit}, got {actual_head}"
         )
 
+    env = os.environ.copy()
+    env["PATH"] = f"{BIN_DIR}:{env.get('PATH', '')}"
+    if (src_dir / "build").exists() or (src_dir / ".deps").exists():
+        print(f"[{pkg.name}] Cleaning previous Neovim build artifacts (make distclean)...")
+        subprocess.run(["make", "distclean"], cwd=src_dir, env=env, check=True)
+
     print(
         f"[{pkg.name}] Building Neovim ({target_version}) with "
         f"'make CMAKE_BUILD_TYPE=Release CMAKE_INSTALL_PREFIX={dest_prefix}'..."
     )
-    env = os.environ.copy()
-    env["PATH"] = f"{BIN_DIR}:{env.get('PATH', '')}"
     subprocess.run(
         ["make", "CMAKE_BUILD_TYPE=Release", f"CMAKE_INSTALL_PREFIX={dest_prefix}"],
         cwd=src_dir,
@@ -278,9 +321,22 @@ def install_neovim_source(
         if not staged_bin.exists():
             raise RuntimeError(f"[{pkg.name}] Staged binary not found at {staged_bin}")
 
-        if dest_prefix.exists():
-            shutil.rmtree(dest_prefix)
-        staged_prefix.rename(dest_prefix)
+        backup_prefix = LOCAL_DIR / f".bak_{pkg.name}_{os.getpid()}"
+        if backup_prefix.exists():
+            shutil.rmtree(backup_prefix)
+        moved_old = False
+        try:
+            if dest_prefix.exists():
+                dest_prefix.rename(backup_prefix)
+                moved_old = True
+            staged_prefix.rename(dest_prefix)
+        except Exception:
+            if moved_old and backup_prefix.exists() and not dest_prefix.exists():
+                backup_prefix.rename(dest_prefix)
+            raise
+        else:
+            if moved_old and backup_prefix.exists():
+                shutil.rmtree(backup_prefix, ignore_errors=True)
     finally:
         if staging_root.exists():
             shutil.rmtree(staging_root, ignore_errors=True)
@@ -313,23 +369,35 @@ def is_neovim_installed(pkg: Pkg) -> bool:
         return False
 
 
-RUSTUP_INIT_URL = (
-    "https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init"
-)
-RUSTUP_INIT_SHA256_URL = f"{RUSTUP_INIT_URL}.sha256"
+RUSTUP_RELEASE_URL = "https://static.rust-lang.org/rustup/release-stable.toml"
+RUSTUP_ARCHIVE_BASE_URL = "https://static.rust-lang.org/rustup/archive"
+RUSTUP_TARGET = "x86_64-unknown-linux-gnu"
+
+
+def _resolve_rustup_version() -> str:
+    with http_get(RUSTUP_RELEASE_URL) as resp:
+        text = resp.read().decode("utf-8")
+    m = re.search(r"""^\s*version\s*=\s*['"]([^'"]+)['"]""", text, re.MULTILINE)
+    if not m:
+        raise RuntimeError(f"Failed to parse rustup version from {RUSTUP_RELEASE_URL}")
+    return m.group(1).strip()
 
 
 def lock_rustup(_pkg: Pkg) -> Dict[str, Any]:
     rel = fetch_json("https://api.github.com/repos/rust-lang/rust/releases/latest", is_api=True)
     version = rel["tag_name"]
-    with http_get(RUSTUP_INIT_SHA256_URL) as resp:
+    rustup_version = _resolve_rustup_version()
+    url = f"{RUSTUP_ARCHIVE_BASE_URL}/{rustup_version}/{RUSTUP_TARGET}/rustup-init"
+    sha256_url = f"{url}.sha256"
+    with http_get(sha256_url) as resp:
         sha256_text = resp.read().decode("utf-8").strip()
-    sha256 = sha256_text.split()[0].lower()
-    if len(sha256) != 64:
-        raise RuntimeError(f"Invalid SHA256 from {RUSTUP_INIT_SHA256_URL}: {sha256_text}")
+    sha256 = sha256_text.split()[0].lower() if sha256_text else ""
+    if not _is_valid_sha256(sha256):
+        raise RuntimeError(f"Invalid SHA256 from {sha256_url}: {sha256_text}")
     return {
         "version": version,
-        "url": RUSTUP_INIT_URL,
+        "rustup_version": rustup_version,
+        "url": url,
         "sha256": sha256,
     }
 
