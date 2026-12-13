@@ -26,6 +26,7 @@ from pkglib import (
     Pkg,
     UrlArchive,
     UvTool,
+    cargo_bin_dir,
     compute_sha256_bytes,
     download_bytes,
     fetch_json,
@@ -136,7 +137,7 @@ def resolve_konata() -> ArchiveSpec:
                             version = raw_build
                         break
                 break
-    return ArchiveSpec(version=version, url=url, size=len(data), sha256=sha256)
+    return ArchiveSpec(version=version, url=url, size=len(data), sha256=sha256, data=data)
 
 
 NEOVIM_REPO_URL = "https://github.com/neovim/neovim.git"
@@ -214,14 +215,14 @@ def install_neovim_source(
 
     missing = [
         t
-        for t in ["make", "gcc", "cmake", "gettext"]
+        for t in ["git", "make", "gcc", "g++", "cmake", "gettext", "curl"]
         if not shutil.which(t) and not (BIN_DIR / t).exists()
     ]
     if missing:
         if shutil.which("dnf"):
-            hint = "sudo dnf install -y gcc gcc-c++ make cmake gettext ninja-build curl glibc-gconv-extra"
+            hint = "sudo dnf install -y git gcc gcc-c++ make cmake gettext ninja-build curl glibc-gconv-extra"
         else:
-            hint = "sudo apt install -y build-essential cmake gettext ninja-build"
+            hint = "sudo apt install -y git build-essential cmake gettext ninja-build curl"
         raise RuntimeError(
             f"Missing required build tools for Neovim: {', '.join(missing)}.\n"
             f"Please install them via system package manager (e.g. {hint})"
@@ -251,7 +252,15 @@ def install_neovim_source(
         print(f"[{pkg.name}] Cloning neovim/neovim to {src_dir}...")
         src_dir.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
-            ["git", "clone", NEOVIM_REPO_URL, str(src_dir)], check=True
+            [
+                "git",
+                "clone",
+                "--filter=blob:none",
+                "--no-checkout",
+                NEOVIM_REPO_URL,
+                str(src_dir),
+            ],
+            check=True,
         )
     else:
         print(f"[{pkg.name}] Fetching latest commits/tags in {src_dir}...")
@@ -408,7 +417,7 @@ def install_rustup(
     state: Dict[str, str],
     lock_entry: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
-    cargo_dir = Path.home() / ".cargo" / "bin"
+    cargo_dir = cargo_bin_dir()
     rustup_bin = cargo_dir / "rustup"
 
     if lock_entry is None:
@@ -422,12 +431,19 @@ def install_rustup(
         print(f"[{pkg.name}] Already up to date ({target_version})")
         return None
 
-    if is_rust_installed(pkg) and rustup_bin.exists():
+    if is_rust_installed(pkg):
         print(f"[{pkg.name}] Installing/setting Rust toolchain {target_version} via rustup...")
-        subprocess.run(
-            [str(rustup_bin), "toolchain", "install", target_version], check=True
-        )
+        install_cmd = [str(rustup_bin), "toolchain", "install"]
+        if force:
+            install_cmd.append("--force")
+        install_cmd.append(target_version)
+        subprocess.run(install_cmd, check=True)
         subprocess.run([str(rustup_bin), "default", target_version], check=True)
+        if installed_ver and installed_ver != target_version:
+            print(
+                f"[{pkg.name}] Note: previous toolchain {installed_ver} is still kept; "
+                f"remove it with 'rustup toolchain uninstall {installed_ver}' if unused."
+            )
     else:
         print(f"[{pkg.name}] Downloading rustup-init from {url}...")
         data = download_bytes(url)
@@ -453,14 +469,15 @@ def install_rustup(
 
 
 def remove_rustup(pkg: Pkg) -> None:
-    rustup_bin = Path.home() / ".cargo" / "bin" / "rustup"
+    rustup_bin = cargo_bin_dir() / "rustup"
     if rustup_bin.exists():
         subprocess.run([str(rustup_bin), "self", "uninstall", "-y"], check=True)
         print(f"[{pkg.name}] Uninstalled rustup")
 
 
 def is_rust_installed(_pkg: Pkg) -> bool:
-    return (Path.home() / ".cargo" / "bin" / "cargo").exists()
+    cargo_dir = cargo_bin_dir()
+    return (cargo_dir / "cargo").exists() and (cargo_dir / "rustup").exists()
 
 
 # ============================================================================
@@ -578,8 +595,13 @@ PACKAGES = [
     ),
     Pkg(
         "zoxide",
-        desc="zoxide",
-        source=CargoInstall(crate="zoxide", bins=["zoxide"]),
+        desc="zoxide smarter cd command (static musl)",
+        source=GitHubRelease(
+            repo="ajeetdsouza/zoxide",
+            asset="zoxide-*-x86_64-unknown-linux-musl.tar.gz",
+            bins=["zoxide"],
+            strip=False,
+        ),
     ),
     Pkg(
         "lua-language-server",

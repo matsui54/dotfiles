@@ -137,6 +137,9 @@
     "version": "0.17.1"
   },
   "zoxide": {
-    "version": "0.11.0"
+    "sha256": "566b8401ac2bf1bb8e3c7f823fc7061624b86ad330862ba99bcebd478dce19b0",
+    "size": 604473,
+    "url": "https://github.com/ajeetdsouza/zoxide/releases/download/v0.11.0/zoxide-0.11.0-x86_64-unknown-linux-musl.tar.gz",
+    "version": "v0.11.0"
   }
 }

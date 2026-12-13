@@ -34,12 +34,20 @@ LOCK_FILE = Path(__file__).resolve().parent / "pkg-lock.json"
 StrOrCallable = Union[str, Callable[[], str]]
 
 
+def cargo_bin_dir() -> Path:
+    cargo_home = os.environ.get("CARGO_HOME")
+    if cargo_home:
+        return Path(cargo_home).expanduser() / "bin"
+    return Path.home() / ".cargo" / "bin"
+
+
 @dataclass
 class ArchiveSpec:
     version: str
     url: str
     size: int = 0
     sha256: Optional[str] = None
+    data: Optional[bytes] = field(default=None, repr=False)
 
 
 def glibc_version() -> Tuple[int, int]:
@@ -165,8 +173,11 @@ def resolve_spec_to_lock_dict(spec: ArchiveSpec, pkg_name: str) -> Dict[str, Any
     sha256 = spec.sha256
     size = spec.size
     if not sha256:
-        print(f"[{pkg_name}] Downloading {spec.url} to compute SHA256...")
-        data = download_bytes(spec.url, spec.size)
+        if spec.data is not None:
+            data = spec.data
+        else:
+            print(f"[{pkg_name}] Downloading {spec.url} to compute SHA256...")
+            data = download_bytes(spec.url, spec.size)
         sha256 = compute_sha256_bytes(data)
         size = len(data)
     return {
@@ -426,6 +437,7 @@ class ArchiveInstaller(Installer):
         lock_entry: Optional[Dict[str, Any]] = None,
     ) -> Optional[str]:
         dest_dir = OPT_DIR / pkg.name
+        prefetched_data: Optional[bytes] = None
         if lock_entry is not None:
             active = self._select_lock_variant(lock_entry)
             version = active["version"]
@@ -439,6 +451,7 @@ class ArchiveInstaller(Installer):
             url = spec.url
             expected_sha256 = spec.sha256
             size = spec.size
+            prefetched_data = spec.data
 
         installed_ver = state.get(pkg.name)
         if not force and installed_ver == version and self.is_installed(pkg):
@@ -446,7 +459,7 @@ class ArchiveInstaller(Installer):
             return None
 
         print(f"[{pkg.name}] Installing {version} from {url}")
-        data = download_bytes(url, size)
+        data = prefetched_data if prefetched_data is not None else download_bytes(url, size)
         if expected_sha256:
             verify_sha256(data, expected_sha256, pkg.name)
             print(f"  Verified SHA256: {expected_sha256[:16]}...")
@@ -694,7 +707,8 @@ class CargoInstall(Installer):
         state: Dict[str, str],
         lock_entry: Optional[Dict[str, Any]] = None,
     ) -> Optional[str]:
-        cargo_bin = Path.home() / ".cargo" / "bin" / "cargo"
+        cargo_dir = cargo_bin_dir()
+        cargo_bin = cargo_dir / "cargo"
         if not cargo_bin.exists():
             which_cargo = shutil.which("cargo")
             if which_cargo:
@@ -720,12 +734,12 @@ class CargoInstall(Installer):
         ver_label = f"@{target_ver}" if target_ver else ""
         print(f"[{pkg.name}] Building and installing {self.crate}{ver_label} via cargo install...")
         env = os.environ.copy()
-        env["PATH"] = f"{BIN_DIR}:{Path.home() / '.cargo' / 'bin'}:{env.get('PATH', '')}"
+        env["PATH"] = f"{BIN_DIR}:{cargo_dir}:{env.get('PATH', '')}"
         subprocess.run(cmd, env=env, check=True)
 
         for b in self.bins:
             link_name, _ = parse_bin_spec(b)
-            cargo_target = Path.home() / ".cargo" / "bin" / link_name
+            cargo_target = cargo_dir / link_name
             if cargo_target.exists():
                 link_executable(cargo_target, link_name)
 
@@ -735,7 +749,7 @@ class CargoInstall(Installer):
         unlink_bins(pkg.name, self.bins)
         for b in self.bins:
             link_name, _ = parse_bin_spec(b)
-            cargo_bin_path = Path.home() / ".cargo" / "bin" / link_name
+            cargo_bin_path = cargo_bin_dir() / link_name
             if cargo_bin_path.exists():
                 cargo_bin_path.unlink()
                 print(f"[{pkg.name}] Removed {cargo_bin_path}")
