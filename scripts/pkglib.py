@@ -384,9 +384,17 @@ class ArchiveInstaller(Installer):
 
     def is_installed(self, pkg: "Pkg") -> bool:
         dest_dir = OPT_DIR / pkg.name
-        return dest_dir.exists() and all(
-            (BIN_DIR / parse_bin_spec(b)[0]).exists() for b in self.bins
-        )
+        if not dest_dir.exists():
+            return False
+        try:
+            dest_resolved = dest_dir.resolve()
+            for b in self.bins:
+                bin_link = BIN_DIR / parse_bin_spec(b)[0]
+                if not bin_link.exists() or not bin_link.resolve().is_relative_to(dest_resolved):
+                    return False
+            return True
+        except OSError:
+            return False
 
     def lock(self, pkg: "Pkg") -> Dict[str, Any]:
         spec = self.resolve_spec()
@@ -469,8 +477,21 @@ class ArchiveInstaller(Installer):
         return version
 
     def remove(self, pkg: "Pkg") -> None:
-        unlink_bins(pkg.name, self.bins)
         dest_dir = OPT_DIR / pkg.name
+        try:
+            dest_resolved = dest_dir.resolve(strict=False)
+        except OSError:
+            dest_resolved = dest_dir
+        for b in self.bins:
+            link_name, _ = parse_bin_spec(b)
+            bin_link = BIN_DIR / link_name
+            try:
+                if bin_link.is_symlink() and bin_link.resolve(strict=False).is_relative_to(
+                    dest_resolved
+                ):
+                    unlink_bins(pkg.name, [b])
+            except OSError:
+                pass
         if dest_dir.exists():
             shutil.rmtree(dest_dir)
             print(f"[{pkg.name}] Removed directory {dest_dir}")
@@ -488,15 +509,22 @@ class GitHubRelease(ArchiveInstaller):
         depends: Sequence[str] = (),
         old_glibc_repo: Optional[str] = None,
         old_glibc_asset: Optional[str] = None,
+        tag: Optional[str] = None,
     ):
         super().__init__(bins=bins, strip=strip, depends=depends)
         self.repo = repo
         self.asset = asset
         self.old_glibc_repo = old_glibc_repo
         self.old_glibc_asset = old_glibc_asset
+        self.tag = tag
 
     def _resolve_github_asset(self, repo: str, asset_pattern: str) -> ArchiveSpec:
-        data = fetch_json(f"https://api.github.com/repos/{repo}/releases/latest", is_api=True)
+        endpoint = (
+            f"https://api.github.com/repos/{repo}/releases/tags/{self.tag}"
+            if self.tag
+            else f"https://api.github.com/repos/{repo}/releases/latest"
+        )
+        data = fetch_json(endpoint, is_api=True)
         tag = data["tag_name"]
         for asset in data.get("assets", []):
             if fnmatch.fnmatch(asset["name"], asset_pattern):
@@ -504,8 +532,17 @@ class GitHubRelease(ArchiveInstaller):
                 digest = asset.get("digest")
                 if isinstance(digest, str) and digest.startswith("sha256:"):
                     sha256 = digest.split(":", 1)[1]
+                if self.tag:
+                    if sha256:
+                        version = f"{tag}-{sha256[:7]}"
+                    elif asset.get("id") is not None:
+                        version = f"{tag}-{asset['id']}"
+                    else:
+                        version = tag
+                else:
+                    version = tag
                 return ArchiveSpec(
-                    version=tag,
+                    version=version,
                     url=asset["browser_download_url"],
                     size=int(asset.get("size", 0)),
                     sha256=sha256,
@@ -825,6 +862,7 @@ class Pkg:
     desc: str = ""
     default: bool = False
     depends: List[str] = field(default_factory=list)
+    conflicts: List[str] = field(default_factory=list)
 
     @property
     def all_depends(self) -> List[str]:
@@ -881,6 +919,8 @@ class PackageManager:
         new_version = pkg.source.install(pkg, force=force, state=state, lock_entry=lock_entry)
         if new_version is not None:
             state = load_state()
+            for other in pkg.conflicts:
+                state.pop(other, None)
             state[name] = new_version
             save_state(state)
             print(f"[{name}] Done ({new_version})")

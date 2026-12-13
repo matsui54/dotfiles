@@ -9,7 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Sequence
 import zipfile
 
 from pkglib import (
@@ -43,10 +43,19 @@ from pkglib import (
 
 def resolve_zig() -> ArchiveSpec:
     info = fetch_json("https://ziglang.org/download/index.json")
-    master = info["master"]
-    pack = master["x86_64-linux"]
+    stable_versions = []
+    for key, entry in info.items():
+        if key == "master" or not isinstance(entry, dict) or "x86_64-linux" not in entry:
+            continue
+        parts = key.split(".")
+        if all(p.isdigit() for p in parts):
+            stable_versions.append((tuple(int(p) for p in parts), key, entry))
+    if not stable_versions:
+        raise RuntimeError("No stable x86_64-linux Zig release found")
+    _, version, release = max(stable_versions, key=lambda item: item[0])
+    pack = release["x86_64-linux"]
     return ArchiveSpec(
-        version=master["version"],
+        version=release.get("version", version),
         url=pack["tarball"],
         size=int(pack.get("size", 0)),
         sha256=pack.get("shasum"),
@@ -107,20 +116,25 @@ def resolve_konata() -> ArchiveSpec:
     return ArchiveSpec(version=version, url=url, size=len(data), sha256=sha256)
 
 
-def lock_neovim_source(_pkg: Pkg) -> Dict[str, Any]:
-    """Resolve Neovim 'stable' release version and exact commit SHA."""
-    rel = fetch_json("https://api.github.com/repos/neovim/neovim/releases/latest", is_api=True)
-    tag_name = rel["tag_name"]
+NEOVIM_REPO_URL = "https://github.com/neovim/neovim.git"
+NEOVIM_PKGS = ("nvim", "nvim-nightly", "nvim-bin", "nvim-nightly-bin")
+
+
+def _neovim_conflicts(name: str) -> List[str]:
+    return [pkg_name for pkg_name in NEOVIM_PKGS if pkg_name != name]
+
+
+def _neovim_prefix(pkg: Pkg) -> Path:
+    return LOCAL_DIR / pkg.name
+
+
+def _neovim_src_dir(pkg: Pkg) -> Path:
+    return SRC_DIR / ("neovim" if pkg.name == "nvim" else "neovim-nightly")
+
+
+def _git_ls_remote_refs(repo_url: str, refs: Sequence[str]) -> Dict[str, str]:
     out = subprocess.check_output(
-        [
-            "git",
-            "ls-remote",
-            "https://github.com/neovim/neovim.git",
-            f"refs/tags/{tag_name}",
-            f"refs/tags/{tag_name}^{{}}",
-            "refs/tags/stable",
-            "refs/tags/stable^{}",
-        ],
+        ["git", "ls-remote", repo_url, *refs],
         text=True,
     )
     ref_map: Dict[str, str] = {}
@@ -128,6 +142,22 @@ def lock_neovim_source(_pkg: Pkg) -> Dict[str, Any]:
         parts = line.split()
         if len(parts) == 2:
             ref_map[parts[1]] = parts[0]
+    return ref_map
+
+
+def lock_neovim_source(_pkg: Pkg) -> Dict[str, Any]:
+    """Resolve Neovim 'stable' release version and exact commit SHA."""
+    rel = fetch_json("https://api.github.com/repos/neovim/neovim/releases/latest", is_api=True)
+    tag_name = rel["tag_name"]
+    ref_map = _git_ls_remote_refs(
+        NEOVIM_REPO_URL,
+        [
+            f"refs/tags/{tag_name}",
+            f"refs/tags/{tag_name}^{{}}",
+            "refs/tags/stable",
+            "refs/tags/stable^{}",
+        ],
+    )
 
     commit = (
         ref_map.get(f"refs/tags/{tag_name}^{{}}")
@@ -140,14 +170,23 @@ def lock_neovim_source(_pkg: Pkg) -> Dict[str, Any]:
     return {"version": tag_name, "commit": commit}
 
 
+def lock_neovim_nightly(_pkg: Pkg) -> Dict[str, Any]:
+    """Resolve Neovim HEAD commit SHA."""
+    ref_map = _git_ls_remote_refs(NEOVIM_REPO_URL, ["HEAD"])
+    commit = ref_map.get("HEAD")
+    if not commit:
+        raise RuntimeError("Failed to resolve commit SHA for Neovim HEAD")
+    return {"version": f"nightly-{commit[:7]}", "commit": commit}
+
+
 def install_neovim_source(
     pkg: Pkg,
     force: bool,
     state: Dict[str, str],
     lock_entry: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
-    src_dir = SRC_DIR / "neovim"
-    dest_prefix = LOCAL_DIR / "nvim"
+    src_dir = _neovim_src_dir(pkg)
+    dest_prefix = _neovim_prefix(pkg)
     nvim_bin = dest_prefix / "bin" / "nvim"
 
     missing = [
@@ -166,7 +205,7 @@ def install_neovim_source(
         )
 
     if lock_entry is None:
-        lock_entry = lock_neovim_source(pkg)
+        lock_entry = pkg.source.lock(pkg)
     target_version = lock_entry["version"]
     target_commit = lock_entry["commit"]
 
@@ -176,7 +215,7 @@ def install_neovim_source(
                 cur_head = subprocess.check_output(
                     ["git", "rev-parse", "HEAD"], cwd=src_dir, text=True
                 ).strip()
-                if cur_head == target_commit:
+                if cur_head.lower() == target_commit.lower():
                     print(f"[{pkg.name}] Already up to date ({target_version})")
                     return None
             except Exception:
@@ -189,7 +228,7 @@ def install_neovim_source(
         print(f"[{pkg.name}] Cloning neovim/neovim to {src_dir}...")
         src_dir.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
-            ["git", "clone", "https://github.com/neovim/neovim.git", str(src_dir)], check=True
+            ["git", "clone", NEOVIM_REPO_URL, str(src_dir)], check=True
         )
     else:
         print(f"[{pkg.name}] Fetching latest commits/tags in {src_dir}...")
@@ -197,7 +236,7 @@ def install_neovim_source(
             ["git", "fetch", "--tags", "--force", "origin"], cwd=src_dir, check=True
         )
 
-    print(f"[{pkg.name}] Checking out locked stable commit {target_commit[:12]} ({target_version})...")
+    print(f"[{pkg.name}] Checking out locked commit {target_commit[:12]} ({target_version})...")
     subprocess.run(["git", "checkout", "--detach", target_commit], cwd=src_dir, check=True)
     actual_head = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=src_dir, text=True
@@ -251,15 +290,27 @@ def install_neovim_source(
 
 
 def remove_neovim_source(pkg: Pkg) -> None:
-    unlink_bins(pkg.name, ["nvim"])
-    dest_prefix = LOCAL_DIR / "nvim"
+    dest_prefix = _neovim_prefix(pkg)
+    dest_bin = dest_prefix / "bin" / "nvim"
+    bin_link = BIN_DIR / "nvim"
+    if bin_link.is_symlink() and bin_link.resolve(strict=False) == dest_bin.resolve(strict=False):
+        unlink_bins(pkg.name, ["nvim"])
     if dest_prefix.exists():
         shutil.rmtree(dest_prefix)
         print(f"[{pkg.name}] Removed directory {dest_prefix}")
 
 
-def is_neovim_installed(_pkg: Pkg) -> bool:
-    return (LOCAL_DIR / "nvim" / "bin" / "nvim").exists() and (BIN_DIR / "nvim").exists()
+def is_neovim_installed(pkg: Pkg) -> bool:
+    dest_bin = _neovim_prefix(pkg) / "bin" / "nvim"
+    bin_link = BIN_DIR / "nvim"
+    try:
+        return (
+            dest_bin.exists()
+            and bin_link.exists()
+            and bin_link.resolve() == dest_bin.resolve()
+        )
+    except OSError:
+        return False
 
 
 RUSTUP_INIT_URL = (
@@ -353,7 +404,8 @@ PACKAGES = [
     Pkg(
         "nvim",
         default=True,
-        desc="Neovim editor (built from locked stable commit into ~/.local/nvim)",
+        desc="Neovim editor (built from locked stable release commit into ~/.local/nvim)",
+        conflicts=_neovim_conflicts("nvim"),
         source=Custom(
             install=install_neovim_source,
             remove=remove_neovim_source,
@@ -362,13 +414,40 @@ PACKAGES = [
         ),
     ),
     Pkg(
+        "nvim-nightly",
+        default=False,
+        desc="Neovim editor (built from locked HEAD commit into ~/.local/nvim-nightly)",
+        depends=["zig"],
+        conflicts=_neovim_conflicts("nvim-nightly"),
+        source=Custom(
+            install=install_neovim_source,
+            remove=remove_neovim_source,
+            is_installed=is_neovim_installed,
+            lock=lock_neovim_nightly,
+        ),
+    ),
+    Pkg(
         "nvim-bin",
-        desc="Neovim editor (prebuilt binary)",
+        desc="Neovim editor (prebuilt stable release binary)",
+        conflicts=_neovim_conflicts("nvim-bin"),
         source=GitHubRelease(
             repo="neovim/neovim",
             asset="nvim-linux-x86_64.tar.gz",
             old_glibc_repo="neovim/neovim-releases",
             bins=["bin/nvim"],
+        ),
+    ),
+    Pkg(
+        "nvim-nightly-bin",
+        default=False,
+        desc="Neovim editor (prebuilt nightly binary)",
+        conflicts=_neovim_conflicts("nvim-nightly-bin"),
+        source=GitHubRelease(
+            repo="neovim/neovim",
+            asset="nvim-linux-x86_64.tar.gz",
+            old_glibc_repo="neovim/neovim-releases",
+            bins=["bin/nvim"],
+            tag="nightly",
         ),
     ),
     Pkg(
@@ -488,7 +567,7 @@ PACKAGES = [
     ),
     Pkg(
         "zig",
-        desc="Zig compiler (master branch)",
+        desc="Zig compiler (latest stable release)",
         source=UrlArchive(resolver=resolve_zig, bins=["zig"]),
     ),
     Pkg(

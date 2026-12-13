@@ -56,15 +56,31 @@
   },
   "nvim-bin": {
     "old_glibc": {
-      "sha256": "aeeee9dd0b151c4be573429083bc7d5f3d3ca65730be92b683b1500df28d3411",
-      "size": 9353555,
-      "url": "https://github.com/neovim/neovim-releases/releases/download/v0.12.7/nvim-linux-x86_64.tar.gz",
-      "version": "v0.12.7"
+      "sha256": "5d6e30297dfa0743af165c2487039cc620836b6f25975ea30547e0defcbb2e76",
+      "size": 9793088,
+      "url": "https://github.com/neovim/neovim-releases/releases/download/v0.13.0/nvim-linux-x86_64.tar.gz",
+      "version": "v0.13.0"
     },
-    "sha256": "bb488a65a18b75c4bf35f128ac91b962eab845ba0e89685f33609b70f6090a12",
-    "size": 11409691,
-    "url": "https://github.com/neovim/neovim/releases/download/v0.12.7/nvim-linux-x86_64.tar.gz",
-    "version": "v0.12.7"
+    "sha256": "c5729f72f4e1928b5a986237f6b9e0751471724734389c3d6110dab857a805a0",
+    "size": 11911366,
+    "url": "https://github.com/neovim/neovim/releases/download/v0.13.0/nvim-linux-x86_64.tar.gz",
+    "version": "v0.13.0"
+  },
+  "nvim-nightly": {
+    "commit": "add9e7ef4caf3f5931ea46836d2bf3a4468c913f",
+    "version": "nightly-add9e7e"
+  },
+  "nvim-nightly-bin": {
+    "old_glibc": {
+      "sha256": "4dde1a3ebe2be1295dcf38f93a14c69b1c38728d67bd11d03d30b483e491891c",
+      "size": 9794795,
+      "url": "https://github.com/neovim/neovim-releases/releases/download/nightly/nvim-linux-x86_64.tar.gz",
+      "version": "nightly-4dde1a3"
+    },
+    "sha256": "70f379f78eb919eaaf360dcaa3ef23b8e9e8f301d122ab7fa115b233be758d8a",
+    "size": 25664509,
+    "url": "https://github.com/neovim/neovim/releases/download/nightly/nvim-linux-x86_64.tar.gz",
+    "version": "nightly-70f379f"
   },
   "pyright": {
     "sha256": "bf5f473f6167c0d14175492c3263d783b4489a6956e1c06c18e15228e3a3fa42",
@@ -114,10 +130,10 @@
     "version": "v0.0-4306-g230db676"
   },
   "zig": {
-    "sha256": "224079cf8d2c02a70c4a78f4424db84b425d057f1a6c2bc82deb387f25983abf",
-    "size": 59275652,
-    "url": "https://ziglang.org/builds/zig-x86_64-linux-0.18.0-dev.1452+1261d08ff.tar.xz",
-    "version": "0.18.0-dev.1452+1261d08ff"
+    "sha256": "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a",
+    "size": 57411036,
+    "url": "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
+    "version": "0.17.1"
   },
   "zoxide": {
     "version": "0.11.0"
