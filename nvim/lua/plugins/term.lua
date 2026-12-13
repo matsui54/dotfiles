@@ -5,8 +5,8 @@ vim.keymap.set({ 'n', 't' }, [[<C-\><C-\>]], function()
 end, { silent = true, desc = 'Term: toggle vertical' })
 
 vim.keymap.set({ 'n', 't' }, [[<C-\>j]], function()
-  require('my.term').toggle('horizontal')
-end, { silent = true, desc = 'Term: toggle horizontal' })
+  require('my.term').open_horizontal()
+end, { silent = true, desc = 'Term: open/split horizontal' })
 
 vim.keymap.set({ 'n', 't' }, [[<C-\>f]], function()
   require('my.term').toggle('float')

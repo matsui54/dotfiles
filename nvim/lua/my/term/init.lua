@@ -133,7 +133,7 @@ local function reapply_term_win_opts(win)
   return true
 end
 
----@param opts? { cmd?: string|string[], name?: string, cmd_key?: string, transient?: boolean, cwd?: string, env?: table<string, string>, layout?: string, auto_close?: boolean, on_exit?: fun(code: integer, entry: MyTermEntry) }
+---@param opts? { cmd?: string|string[], name?: string, cmd_key?: string, transient?: boolean, cwd?: string, env?: table<string, string>, layout?: string, target_win?: integer, auto_close?: boolean, on_exit?: fun(code: integer, entry: MyTermEntry) }
 ---@return MyTermEntry|nil
 function M.create(opts)
   M.setup()
@@ -159,7 +159,7 @@ function M.create(opts)
     last_layout = (layout == 'current') and 'vertical' or layout,
   })
 
-  local win = window.open_buf(buf, entry, layout)
+  local win = window.open_buf(buf, entry, layout, { target_win = opts.target_win })
 
   local job_opts = {
     term = true,
@@ -273,6 +273,83 @@ function M.toggle(layout, opts)
   else
     M.create(vim.tbl_extend('force', opts or {}, { layout = layout }))
   end
+end
+
+---@param wins integer[]
+---@return integer|nil
+local function first_non_floating_win(wins)
+  for _, win in ipairs(wins) do
+    if vim.api.nvim_win_is_valid(win) and not window.is_floating(win) then
+      return win
+    end
+  end
+  return nil
+end
+
+---@param opts? table
+---@return MyTermEntry|nil
+function M.open_horizontal(opts)
+  M.setup()
+  opts = opts or {}
+
+  local cur_win = vim.api.nvim_get_current_win()
+  local cur_buf = vim.api.nvim_win_get_buf(cur_win)
+  local cur_entry = store.get_by_buf(cur_buf)
+  local cur_tab = vim.api.nvim_get_current_tabpage()
+  local cur = store.get_current()
+
+  local has_visible_term = false
+  local target_win = nil
+
+  if cur_entry then
+    has_visible_term = true
+    local mode = vim.api.nvim_get_mode().mode
+    if mode:sub(1, 1) == 't' then
+      exit_terminal_mode_if_needed(cur_entry)
+    else
+      cur_entry.last_mode = 'n'
+    end
+    if not window.is_floating(cur_win) then
+      target_win = cur_win
+    end
+  end
+
+  if not target_win and cur then
+    local wins = store.find_wins_in_tab(cur.buf, cur_tab)
+    if #wins > 0 then
+      has_visible_term = true
+      target_win = first_non_floating_win(wins)
+    end
+  end
+
+  if not target_win then
+    local visible = store.find_all_term_wins_in_tab(cur_tab)
+    if #visible > 0 then
+      has_visible_term = true
+      for _, item in ipairs(visible) do
+        if vim.api.nvim_win_is_valid(item.win) and not window.is_floating(item.win) then
+          target_win = item.win
+          break
+        end
+      end
+    end
+  end
+
+  if has_visible_term then
+    return M.create(vim.tbl_extend('force', opts, {
+      layout = 'horizontal',
+      target_win = target_win,
+    }))
+  end
+
+  if cur and vim.api.nvim_buf_is_valid(cur.buf) then
+    window.open_buf(cur.buf, cur, 'horizontal')
+    store.touch(cur.id)
+    restore_mode(cur)
+    return cur
+  end
+
+  return M.create(vim.tbl_extend('force', opts, { layout = 'horizontal' }))
 end
 
 ---@param opts? table

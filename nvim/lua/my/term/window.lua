@@ -14,7 +14,7 @@ local zoom_by_tab = {} ---@type table<integer, { win: integer, cmd: string }>
 
 ---@param win integer
 ---@return boolean
-local function is_floating(win)
+function M.is_floating(win)
   if not win or not vim.api.nvim_win_is_valid(win) then
     return false
   end
@@ -31,7 +31,7 @@ local function non_floating_wins(tab)
     return out
   end
   for _, w in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
-    if vim.api.nvim_win_is_valid(w) and not is_floating(w) then
+    if vim.api.nvim_win_is_valid(w) and not M.is_floating(w) then
       out[#out + 1] = w
     end
   end
@@ -115,7 +115,7 @@ end
 
 ---@param win integer
 function M.record_size(win)
-  if not win or not vim.api.nvim_win_is_valid(win) or is_floating(win) then
+  if not win or not vim.api.nvim_win_is_valid(win) or M.is_floating(win) then
     return
   end
   local tab = vim.api.nvim_win_get_tabpage(win)
@@ -133,7 +133,7 @@ end
 
 local function ensure_non_floating_focus()
   local cur = vim.api.nvim_get_current_win()
-  if not is_floating(cur) then
+  if not M.is_floating(cur) then
     return
   end
   local tab = vim.api.nvim_get_current_tabpage()
@@ -148,13 +148,29 @@ local function ensure_non_floating_focus()
   end
 end
 
+---@param target_win? integer
+local function focus_target_or_non_floating(target_win)
+  if
+    target_win
+    and vim.api.nvim_win_is_valid(target_win)
+    and vim.api.nvim_win_get_tabpage(target_win) == vim.api.nvim_get_current_tabpage()
+    and not M.is_floating(target_win)
+  then
+    pcall(vim.api.nvim_set_current_win, target_win)
+    return
+  end
+  ensure_non_floating_focus()
+end
+
 ---@param buf integer
 ---@param entry? MyTermEntry
 ---@param layout? 'vertical'|'horizontal'|'float'|'tab'|'current'
+---@param opts? { target_win?: integer }
 ---@return integer win
-function M.open_buf(buf, entry, layout)
+function M.open_buf(buf, entry, layout, opts)
   M.opening = true
   local ok_open, res_or_err = pcall(function()
+    opts = opts or {}
     local effective_layout = layout or 'vertical'
 
     local win
@@ -170,14 +186,14 @@ function M.open_buf(buf, entry, layout)
       win = vim.api.nvim_get_current_win()
       vim.api.nvim_win_set_buf(win, buf)
     elseif effective_layout == 'horizontal' then
-      ensure_non_floating_focus()
+      focus_target_or_non_floating(opts.target_win)
       vim.cmd('belowright split')
       win = vim.api.nvim_get_current_win()
       vim.api.nvim_win_set_buf(win, buf)
       pcall(vim.api.nvim_win_set_height, win, resolve_horizontal_height())
     else
       effective_layout = 'vertical'
-      ensure_non_floating_focus()
+      focus_target_or_non_floating(opts.target_win)
       vim.cmd('belowright vsplit')
       win = vim.api.nvim_get_current_win()
       vim.api.nvim_win_set_buf(win, buf)
@@ -219,7 +235,7 @@ function M.hide_win(win, _entry)
     return
   end
 
-  if is_floating(win) then
+  if M.is_floating(win) then
     pcall(vim.api.nvim_win_close, win, true)
     return
   end
@@ -270,7 +286,7 @@ function M.toggle_zoom(win, entry)
     return
   end
 
-  if is_floating(win) then
+  if M.is_floating(win) then
     local zoomed = not (vim.w[win].my_term_float_zoomed == true)
     vim.w[win].my_term_float_zoomed = zoomed
     pcall(vim.api.nvim_win_set_config, win, build_float_config(entry, zoomed))
@@ -308,7 +324,7 @@ end
 function M.rotate(win, entry)
   local cur_layout = vim.w[win].my_term_layout
   if not cur_layout then
-    cur_layout = is_floating(win) and 'float' or (entry.last_layout or 'vertical')
+    cur_layout = M.is_floating(win) and 'float' or (entry.last_layout or 'vertical')
   end
 
   local next_map = {
@@ -330,7 +346,7 @@ function M.update_float_title(entry)
     return
   end
   for _, win in ipairs(vim.fn.win_findbuf(entry.buf)) do
-    if is_floating(win) then
+    if M.is_floating(win) then
       local zoomed = vim.w[win].my_term_float_zoomed == true
       pcall(vim.api.nvim_win_set_config, win, build_float_config(entry, zoomed))
     end
@@ -339,7 +355,7 @@ end
 
 function M.on_vim_resized()
   for _, win in ipairs(vim.api.nvim_list_wins()) do
-    if is_floating(win) and vim.w[win].my_term_layout == 'float' then
+    if M.is_floating(win) and vim.w[win].my_term_layout == 'float' then
       local buf = vim.api.nvim_win_get_buf(win)
       local entry = store.get_by_buf(buf)
       if entry then
