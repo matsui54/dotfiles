@@ -252,6 +252,25 @@ end
 
 ---@param dir string
 ---@param query string
+---@param opts? { limit?: integer, current_file?: string }
+---@return table|nil, string|nil
+function M.search_dirs(dir, query, opts)
+  if not M.init({ quiet = true }) then
+    return nil, load_error or 'native core not loaded'
+  end
+  local mod = load_native()
+  if not mod or type(mod.search_dirs) ~= 'function' then
+    return nil, load_error or 'search_dirs unavailable in native core'
+  end
+  local ok, res = pcall(mod.search_dirs, dir, query or '', opts or {})
+  if not ok then
+    return nil, tostring(res)
+  end
+  return res, nil
+end
+
+---@param dir string
+---@param query string
 ---@param opts? { limit?: integer, max_matches_per_file?: integer, mode?: 'plain'|'regex'|'fuzzy', time_budget_ms?: integer }
 ---@return table|nil, string|nil
 function M.live_grep(dir, query, opts)
@@ -293,7 +312,7 @@ end
 ---@return string
 local function normalize_history_scope(kind, scope)
   local s = scope or ''
-  if (kind == 'files' or kind == 'grep') and s ~= '' then
+  if (kind == 'files' or kind == 'grep' or kind == 'dirs' or kind == 'dirs_in_dir') and s ~= '' then
     return vim.fs.normalize(s)
   end
   return s

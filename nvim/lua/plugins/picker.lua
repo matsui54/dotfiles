@@ -32,5 +32,6 @@ vim.keymap.set('n', '<Space>h', function() require('my.finder').help_tags() end,
 vim.keymap.set('n', '<Space>m', function() require('my.finder').manpages() end, { desc = 'Finder: Man pages' })
 vim.keymap.set('n', '<Space>o', function() require('my.finder').oldfiles() end, { desc = 'Finder: Oldfiles' })
 vim.keymap.set('n', '<Space>r', function() require('my.finder').resume() end, { desc = 'Finder: Resume' })
+vim.keymap.set('n', '<Space>s', function() require('my.finder').dirs() end, { desc = 'Finder: Find directories' })
 
 return {}

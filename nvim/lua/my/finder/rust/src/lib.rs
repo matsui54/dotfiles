@@ -9,8 +9,8 @@ use fff_search::grep::{Casing, GrepMatch, GrepMode, GrepSearchOptions};
 use fff_search::query_tracker::QueryTracker;
 use fff_search::types::PaginationArgs;
 use fff_search::{
-    FuzzyQuery, GrepConfig, Location, QueryParser, SharedFilePicker, SharedFrecency,
-    SharedQueryTracker,
+    DirSearchConfig, FuzzyQuery, GrepConfig, Location, QueryParser, SharedFilePicker,
+    SharedFrecency, SharedQueryTracker,
 };
 use frizbee::{Config as FrizbeeConfig, Matcher as FrizbeeMatcher, Pattern as FrizbeePattern};
 use mlua::prelude::*;
@@ -189,6 +189,33 @@ fn collect_single_char_indices(query: &FuzzyQuery<'_>, rel_path: &str) -> Vec<u3
     }
 }
 
+fn collect_query_match_indices(query: &FuzzyQuery<'_>, target: &str) -> Vec<u32> {
+    let cfg = FrizbeeConfig::default();
+    let mut indices = Vec::new();
+    let mut push_needle = |needle: &str| {
+        if needle.is_empty() {
+            return;
+        }
+        let mut matcher = FrizbeeMatcher::new(needle, &cfg);
+        let mut matched = matcher.match_list_indices(&[target]);
+        if let Some(first) = matched.pop() {
+            indices.extend(first.indices);
+        }
+    };
+    match query {
+        FuzzyQuery::Text(t) => push_needle(t),
+        FuzzyQuery::Parts(parts) => {
+            for p in parts {
+                push_needle(p);
+            }
+        }
+        FuzzyQuery::Empty => {}
+    }
+    indices.sort_unstable();
+    indices.dedup();
+    indices
+}
+
 fn search_files_with_picker(
     picker: &FilePicker,
     query_tracker: Option<&QueryTracker>,
@@ -293,6 +320,97 @@ fn search_files_impl(
         limit,
         current_file,
     ))
+}
+
+struct DirMatchOut {
+    path: String,
+    rel_path: String,
+    score: i32,
+    match_indices: Vec<u32>,
+}
+
+struct SearchDirsOut {
+    items: Vec<DirMatchOut>,
+    total_matched: usize,
+    total_dirs: usize,
+    scanning: bool,
+}
+
+fn search_dirs_with_picker(
+    picker: &FilePicker,
+    query: &str,
+    limit: usize,
+    current_file: Option<&str>,
+) -> SearchDirsOut {
+    let parser = QueryParser::new(DirSearchConfig);
+    let parsed = parser.parse(query);
+
+    let results = picker.fuzzy_search_directories(
+        &parsed,
+        FuzzySearchOptions {
+            max_threads: 0,
+            current_file,
+            project_path: Some(picker.base_path()),
+            combo_boost_score_multiplier: 0,
+            min_combo_count: 0,
+            pagination: PaginationArgs { offset: 0, limit },
+        },
+    );
+
+    let mut items = Vec::with_capacity(results.items.len());
+    for (idx, dir) in results.items.iter().enumerate() {
+        let raw_rel = dir.relative_path(picker);
+        let rel_trimmed = raw_rel.trim_end_matches(['/', '\\']);
+        if rel_trimmed.is_empty() {
+            continue;
+        }
+        let abs_path = picker
+            .base_path()
+            .join(rel_trimmed)
+            .to_string_lossy()
+            .into_owned();
+        let score = results.scores.get(idx).map(|s| s.total).unwrap_or(0);
+        let display = format!("{rel_trimmed}/");
+        let match_indices = if !matches!(parsed.fuzzy_query, FuzzyQuery::Empty) {
+            collect_query_match_indices(&parsed.fuzzy_query, &display)
+        } else {
+            Vec::new()
+        };
+
+        items.push(DirMatchOut {
+            path: abs_path,
+            rel_path: rel_trimmed.to_string(),
+            score,
+            match_indices,
+        });
+    }
+
+    SearchDirsOut {
+        items,
+        total_matched: results.total_matched,
+        total_dirs: results.total_dirs,
+        scanning: picker.is_scan_active(),
+    }
+}
+
+fn search_dirs_impl(
+    dir: &str,
+    query: &str,
+    limit: usize,
+    current_file: Option<&str>,
+) -> Result<SearchDirsOut, String> {
+    let (_canon, sp, _sqt) = get_or_create_picker(dir)?;
+    let guard = sp.read().map_err(|e| format!("Picker lock error: {e}"))?;
+    let Some(picker) = guard.as_ref() else {
+        return Ok(SearchDirsOut {
+            items: Vec::new(),
+            total_matched: 0,
+            total_dirs: 0,
+            scanning: true,
+        });
+    };
+
+    Ok(search_dirs_with_picker(picker, query, limit, current_file))
 }
 
 struct GrepFileOut {
@@ -827,6 +945,44 @@ fn lua_search_files(
     Ok(tbl)
 }
 
+fn lua_search_dirs(
+    lua: &Lua,
+    (dir, query, opts): (String, String, Option<LuaTable>),
+) -> LuaResult<LuaTable> {
+    let mut limit = DEFAULT_LIMIT;
+    let mut current_file: Option<String> = None;
+    if let Some(t) = opts {
+        if let Some(l) = t.get::<Option<usize>>("limit")? {
+            limit = l.max(1);
+        }
+        current_file = t.get::<Option<String>>("current_file")?;
+    }
+
+    let out = search_dirs_impl(&dir, &query, limit, current_file.as_deref())
+        .map_err(LuaError::external)?;
+
+    let tbl = lua.create_table()?;
+    let lua_items = lua.create_table_with_capacity(out.items.len(), 0)?;
+    for (idx, item) in out.items.into_iter().enumerate() {
+        let row = lua.create_table()?;
+        row.set("path", item.path)?;
+        row.set("rel_path", item.rel_path)?;
+        row.set("score", item.score)?;
+        let indices_tbl = lua.create_table_with_capacity(item.match_indices.len(), 0)?;
+        for (i, pos) in item.match_indices.into_iter().enumerate() {
+            indices_tbl.set(i + 1, pos)?;
+        }
+        row.set("match_indices", indices_tbl)?;
+        lua_items.set(idx + 1, row)?;
+    }
+
+    tbl.set("items", lua_items)?;
+    tbl.set("total_matched", out.total_matched)?;
+    tbl.set("total_dirs", out.total_dirs)?;
+    tbl.set("scanning", out.scanning)?;
+    Ok(tbl)
+}
+
 fn lua_live_grep(
     lua: &Lua,
     (dir, query, opts): (String, String, Option<LuaTable>),
@@ -1255,6 +1411,7 @@ fn my_finder_native(lua: &Lua) -> LuaResult<LuaTable> {
     exports.set("ensure_dir", lua.create_function(lua_ensure_dir)?)?;
     exports.set("scan_status", lua.create_function(lua_scan_status)?)?;
     exports.set("search_files", lua.create_function(lua_search_files)?)?;
+    exports.set("search_dirs", lua.create_function(lua_search_dirs)?)?;
     exports.set("live_grep", lua.create_function(lua_live_grep)?)?;
     exports.set("track_access", lua.create_function(lua_track_access)?)?;
     exports.set("track_query", lua.create_function(lua_track_query)?)?;
@@ -1386,6 +1543,54 @@ mod tests {
             .expect("expected match in git_status.lua");
         assert!(hit.lnum > 0);
         assert!(!hit.match_ranges.is_empty());
+    }
+
+    #[test]
+    fn fff_search_indexes_and_searches_directories() {
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(5)
+            .expect("dotfiles root")
+            .to_path_buf();
+
+        let shared_picker = SharedFilePicker::default();
+        let shared_frecency = SharedFrecency::default();
+        let opts = FilePickerOptions {
+            base_path: repo_root.to_string_lossy().into_owned(),
+            mode: FFFMode::Neovim,
+            enable_mmap_cache: false,
+            enable_content_indexing: false,
+            watch: false,
+            ..Default::default()
+        };
+
+        FilePicker::new_with_shared_state(shared_picker.clone(), shared_frecency, opts)
+            .expect("create FilePicker");
+        assert!(
+            shared_picker.wait_for_scan(Duration::from_secs(10)),
+            "scan timed out"
+        );
+
+        let guard = shared_picker.read().expect("read lock");
+        let picker = guard.as_ref().expect("picker initialized");
+
+        let all_res = search_dirs_with_picker(picker, "", 50, None);
+        assert!(all_res.total_dirs > 0);
+        assert!(all_res.items.iter().all(|item| !item.rel_path.is_empty()));
+
+        let term_res = search_dirs_with_picker(picker, "term", 20, None);
+        let term_hit = term_res
+            .items
+            .iter()
+            .find(|item| item.rel_path == "nvim/lua/my/term")
+            .expect("expected nvim/lua/my/term directory match");
+        assert!(!term_hit.match_indices.is_empty());
+        assert!(
+            !term_res
+                .items
+                .iter()
+                .any(|item| item.rel_path.contains("rust/target"))
+        );
     }
 
     #[test]

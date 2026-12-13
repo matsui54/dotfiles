@@ -114,6 +114,27 @@ function M.file_tree_in_dir(dir, opts)
 end
 
 ---@param opts? table
+function M.dirs(opts)
+  register_command()
+  local source = require('my.finder.sources.dirs').new(opts)
+  ui.open(source, opts)
+end
+
+---@param dir string
+---@param opts? table
+function M.dirs_in_dir(dir, opts)
+  register_command()
+  local o = vim.tbl_extend('force', opts or {}, { dir = dir })
+  local short = vim.fn.fnamemodify(dir, ':~')
+  local source = require('my.finder.sources.dirs').new({
+    dir = dir,
+    name = 'dirs_in_dir',
+    title = 'Dirs (' .. short .. ')',
+  })
+  ui.open(source, o)
+end
+
+---@param opts? table
 function M.live_grep(opts)
   register_command()
   local source = require('my.finder.sources.grep').new(opts)

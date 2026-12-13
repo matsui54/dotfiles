@@ -11,6 +11,8 @@ local group = api.nvim_create_augroup('my.dir', { clear = true })
 local buf_cache = {}
 ---@type table<integer, integer>
 local win_col_width = {}
+---@type { src_dir: string, items: { path: string, name: string, is_dir: boolean }[], regname: string, regcontents: string[] }|nil
+local file_clipboard = nil
 
 local TYPE_GLYPHS = {
   fifo = '|',
@@ -286,6 +288,264 @@ function M.toggle_rich()
   end
 end
 
+---@param line string|nil
+---@return { name: string, is_dir: boolean }|nil
+local function decode_dir_line(line)
+  if not line or line == '' then
+    return nil
+  end
+  local is_dir = line:sub(-1) == '/'
+  local raw = is_dir and line:sub(1, -2) or line
+  local name = raw:gsub('%z', '\n')
+  if name == '' then
+    return nil
+  end
+  return { name = name, is_dir = is_dir }
+end
+
+---@return boolean
+local function is_clipboard_valid()
+  if not file_clipboard or #file_clipboard.items == 0 then
+    return false
+  end
+  local reg = (file_clipboard.regname ~= '' and file_clipboard.regname) or '"'
+  local current = vim.fn.getreg(reg, 1, true)
+  if not vim.deep_equal(current, file_clipboard.regcontents) then
+    file_clipboard = nil
+    return false
+  end
+  return true
+end
+
+---@return table|nil
+function M.get_clipboard()
+  return is_clipboard_valid() and file_clipboard or nil
+end
+
+---@param src_path string
+---@param dst_parent string
+---@return boolean
+local function is_descendant_or_same(src_path, dst_parent)
+  local src_real = uv.fs_realpath(src_path) or vim.fs.normalize(src_path)
+  local dst_real = uv.fs_realpath(dst_parent) or vim.fs.normalize(dst_parent)
+  return dst_real == src_real or vim.startswith(dst_real, src_real .. '/')
+end
+
+---@param input string
+---@return string|nil, string|nil
+local function sanitize_target_name(input)
+  local name = input:gsub('/+$', '')
+  if name == '' or name == '.' or name == '..' or name:find('/', 1, true) or name:find('\0', 1, true) then
+    return nil, 'Invalid entry name'
+  end
+  return name, nil
+end
+
+---@param buf integer
+---@param target_display string
+local function select_dir_line(buf, target_display)
+  if not api.nvim_buf_is_valid(buf) or api.nvim_get_current_buf() ~= buf then
+    return
+  end
+  local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+  for i, line in ipairs(lines) do
+    if line == target_display then
+      pcall(api.nvim_win_set_cursor, 0, { i, 0 })
+      return
+    end
+  end
+end
+
+---@param always_rename? boolean
+function M.paste(always_rename)
+  if vim.bo.filetype ~= 'directory' then
+    return
+  end
+  if not is_clipboard_valid() then
+    vim.notify('Dir: Nothing to paste', vim.log.levels.INFO)
+    return
+  end
+
+  local buf = api.nvim_get_current_buf()
+  local dst_dir = api.nvim_buf_get_name(buf)
+  if dst_dir == '' or vim.fn.isdirectory(dst_dir) ~= 1 then
+    vim.notify('Dir: Invalid destination directory', vim.log.levels.ERROR)
+    return
+  end
+
+  local dst_norm = vim.fs.normalize(dst_dir)
+  local src_dir_norm = file_clipboard.src_dir
+  local queue = vim.deepcopy(file_clipboard.items)
+
+  local copied = {}
+  local skipped = 0
+  local failed = {}
+  local cancelled = false
+
+  local function finish()
+    if #copied > 0 then
+      if
+        api.nvim_buf_is_valid(buf)
+        and vim.bo[buf].filetype == 'directory'
+        and vim.fs.normalize(api.nvim_buf_get_name(buf)) == dst_norm
+      then
+        require('nvim.dir')._reload(buf)
+        select_dir_line(buf, copied[#copied])
+      end
+    end
+
+    if #copied == 0 and #failed == 0 then
+      if cancelled then
+        vim.notify('Dir: Paste cancelled', vim.log.levels.INFO)
+      elseif skipped > 0 then
+        vim.notify(string.format('Dir: Skipped %d', skipped), vim.log.levels.INFO)
+      end
+      return
+    end
+
+    local parts = {}
+    if #copied > 0 then
+      parts[#parts + 1] = string.format('Copied %d', #copied)
+    end
+    if skipped > 0 then
+      parts[#parts + 1] = string.format('skipped %d', skipped)
+    end
+    if cancelled then
+      parts[#parts + 1] = 'cancelled'
+    end
+    if #failed > 0 then
+      parts[#parts + 1] = string.format('failed %d (%s)', #failed, table.concat(failed, '; '))
+    end
+
+    local level = #failed > 0 and vim.log.levels.ERROR or vim.log.levels.INFO
+    vim.notify('Dir: ' .. table.concat(parts, ', '), level)
+  end
+
+  local function process_next(idx)
+    if cancelled or idx > #queue then
+      finish()
+      return
+    end
+
+    local item = queue[idx]
+    if not uv.fs_lstat(item.path) then
+      failed[#failed + 1] = item.name .. ': source missing'
+      process_next(idx + 1)
+      return
+    end
+
+    if item.is_dir and is_descendant_or_same(item.path, dst_norm) then
+      failed[#failed + 1] = 'Cannot copy directory into itself: ' .. item.name
+      process_next(idx + 1)
+      return
+    end
+
+    local function execute_copy(target_name, overwrite)
+      local dst_path = vim.fs.joinpath(dst_norm, target_name)
+      if vim.fs.normalize(dst_path) == vim.fs.normalize(item.path) then
+        failed[#failed + 1] = 'Source and destination are identical: ' .. target_name
+        process_next(idx + 1)
+        return
+      end
+
+      if overwrite and uv.fs_lstat(dst_path) then
+        if vim.fn.delete(dst_path, 'rf') ~= 0 then
+          failed[#failed + 1] = target_name .. ': failed to remove existing target'
+          process_next(idx + 1)
+          return
+        end
+      end
+
+      vim.system({ 'cp', '-RP', '--', item.path, dst_path }, { text = true }, function(res)
+        vim.schedule(function()
+          if res.code == 0 then
+            copied[#copied + 1] = target_name .. (item.is_dir and '/' or '')
+          else
+            local err_msg = vim.trim(res.stderr or '')
+            if err_msg == '' then
+              err_msg = 'exit ' .. tostring(res.code)
+            end
+            failed[#failed + 1] = target_name .. ': ' .. err_msg
+          end
+          process_next(idx + 1)
+        end)
+      end)
+    end
+
+    local prompt_rename, prompt_conflict
+
+    prompt_rename = function(default_name)
+      vim.ui.input({
+        prompt = string.format('Copy "%s" as: ', item.name),
+        default = default_name,
+      }, function(input)
+        if input == nil then
+          skipped = skipped + 1
+          process_next(idx + 1)
+          return
+        end
+
+        local clean_name, err_msg = sanitize_target_name(input)
+        if not clean_name then
+          vim.notify('Dir: ' .. err_msg, vim.log.levels.WARN)
+          prompt_rename(default_name)
+          return
+        end
+
+        local dst_path = vim.fs.joinpath(dst_norm, clean_name)
+        if vim.fs.normalize(dst_path) == vim.fs.normalize(item.path) then
+          vim.notify('Dir: Destination matches source, choose another name', vim.log.levels.WARN)
+          prompt_rename(clean_name)
+          return
+        end
+
+        if uv.fs_lstat(dst_path) then
+          prompt_conflict(clean_name)
+          return
+        end
+
+        execute_copy(clean_name, false)
+      end)
+    end
+
+    prompt_conflict = function(target_name)
+      local dst_path = vim.fs.joinpath(dst_norm, target_name)
+      local same_file = vim.fs.normalize(dst_path) == vim.fs.normalize(item.path)
+      local choices = same_file and { 'Rename', 'Skip', 'Cancel' } or { 'Overwrite', 'Rename', 'Skip', 'Cancel' }
+
+      vim.ui.select(choices, {
+        prompt = string.format('Target exists (%s): ', target_name),
+      }, function(choice)
+        if choice == 'Overwrite' then
+          execute_copy(target_name, true)
+        elseif choice == 'Rename' then
+          prompt_rename(target_name)
+        elseif choice == 'Skip' then
+          skipped = skipped + 1
+          process_next(idx + 1)
+        else
+          cancelled = true
+          finish()
+        end
+      end)
+    end
+
+    local same_dir = (src_dir_norm == dst_norm)
+    if always_rename or same_dir then
+      prompt_rename(item.name)
+    else
+      local dst_path = vim.fs.joinpath(dst_norm, item.name)
+      if uv.fs_lstat(dst_path) then
+        prompt_conflict(item.name)
+      else
+        execute_copy(item.name, false)
+      end
+    end
+  end
+
+  process_next(1)
+end
+
 api.nvim_set_decoration_provider(ns, {
   on_win = function(_, win, buf, toprow, botrow)
     if not rich_enabled or not api.nvim_buf_is_valid(buf) or vim.bo[buf].filetype ~= 'directory' then
@@ -390,6 +650,33 @@ api.nvim_create_autocmd('FileType', {
     vim.keymap.set('n', '<C-g>', function()
       M.toggle_rich()
     end, { buffer = buf, silent = true, desc = 'Dir: Toggle rich display' })
+
+    vim.keymap.set('n', '<Space>s', function()
+      local cur_dir = api.nvim_buf_get_name(0)
+      if cur_dir == '' then
+        require('my.finder').dirs()
+        return
+      end
+
+      local target = cur_dir
+      local entry = decode_dir_line(api.nvim_get_current_line())
+      if entry and entry.is_dir then
+        local candidate = vim.fs.joinpath(cur_dir, entry.name)
+        if vim.fn.isdirectory(candidate) == 1 then
+          target = candidate
+        end
+      end
+
+      require('my.finder').dirs_in_dir(target)
+    end, { buffer = buf, silent = true, desc = 'Dir: Find subdirectories recursively' })
+
+    vim.keymap.set('n', 'p', function()
+      M.paste(false)
+    end, { buffer = buf, silent = true, desc = 'Dir: Paste yanked entries' })
+
+    vim.keymap.set('n', 'P', function()
+      M.paste(true)
+    end, { buffer = buf, silent = true, desc = 'Dir: Paste yanked entries with rename' })
   end,
 })
 
@@ -427,6 +714,58 @@ api.nvim_create_autocmd('WinClosed', {
     local win = tonumber(args.match)
     if win then
       win_col_width[win] = nil
+    end
+  end,
+})
+
+api.nvim_create_autocmd('TextYankPost', {
+  group = group,
+  callback = function(args)
+    local ev = vim.v.event or {}
+    local regname = ev.regname or ''
+
+    if
+      api.nvim_buf_is_valid(args.buf)
+      and vim.bo[args.buf].filetype == 'directory'
+      and ev.operator == 'y'
+      and ev.regtype == 'V'
+    then
+      local dir = api.nvim_buf_get_name(args.buf)
+      if dir ~= '' then
+        local items = {}
+        for _, line in ipairs(ev.regcontents or {}) do
+          local entry = decode_dir_line(line)
+          if entry then
+            local full = vim.fs.joinpath(dir, entry.name)
+            if uv.fs_lstat(full) ~= nil then
+              items[#items + 1] = {
+                path = full,
+                name = entry.name,
+                is_dir = entry.is_dir,
+              }
+            end
+          end
+        end
+
+        if #items > 0 then
+          file_clipboard = {
+            src_dir = vim.fs.normalize(dir),
+            items = items,
+            regname = regname,
+            regcontents = vim.deepcopy(ev.regcontents),
+          }
+          if #items == 1 then
+            vim.notify('Dir: Yanked ' .. items[1].name .. (items[1].is_dir and '/' or ''), vim.log.levels.INFO)
+          else
+            vim.notify(string.format('Dir: Yanked %d items', #items), vim.log.levels.INFO)
+          end
+          return
+        end
+      end
+    end
+
+    if file_clipboard and file_clipboard.regname == regname then
+      file_clipboard = nil
     end
   end,
 })
