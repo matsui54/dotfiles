@@ -262,6 +262,63 @@ local function install_cq_abbrev(buf)
   end
 end
 
+local PROMPT_MAX_HEIGHT = 12
+local prompt_win_widths = {} ---@type table<integer, integer>
+
+---@param win integer
+---@param buf integer
+---@return integer
+local function compute_prompt_text_height(win, buf)
+  local ok, res = pcall(vim.api.nvim_win_text_height, win, { start_row = 0, end_row = -1 })
+  if ok and type(res) == 'table' and type(res.all) == 'number' then
+    return math.max(1, res.all)
+  end
+  return math.max(1, vim.api.nvim_buf_line_count(buf))
+end
+
+---@param win integer
+---@param buf integer
+local function resize_prompt_win(win, buf)
+  if not win or not vim.api.nvim_win_is_valid(win) then
+    return
+  end
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return
+  end
+  local cfg = vim.api.nvim_win_get_config(win)
+  if cfg and cfg.relative and cfg.relative ~= '' then
+    return
+  end
+  if vim.api.nvim_win_get_buf(win) ~= buf then
+    return
+  end
+
+  local avail_h = math.max(1, vim.o.lines - vim.o.cmdheight - 2)
+  local max_h = math.min(PROMPT_MAX_HEIGHT, math.max(1, math.floor(avail_h / 2)))
+  local text_h = compute_prompt_text_height(win, buf)
+  local target_h = math.max(1, math.min(max_h, text_h))
+
+  prompt_win_widths[win] = vim.api.nvim_win_get_width(win)
+  if vim.api.nvim_win_get_height(win) ~= target_h then
+    pcall(vim.api.nvim_win_set_height, win, target_h)
+  end
+  if text_h <= target_h then
+    vim.api.nvim_win_call(win, function()
+      pcall(vim.fn.winrestview, { topline = 1 })
+    end)
+  end
+end
+
+---@param buf integer
+local function resize_prompt_wins(buf)
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return
+  end
+  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+    resize_prompt_win(win, buf)
+  end
+end
+
 ---@param buf integer
 ---@param session MyTermEditorSession
 ---@param edit_kind 'cmdline'|'prompt'|'normal'
@@ -286,11 +343,26 @@ local function attach_session_buf(buf, session, edit_kind)
   sessions_by_buf[buf] = session
   install_cq_abbrev(buf)
 
+  if edit_kind == 'prompt' then
+    vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI', 'TextChangedP', 'BufWinEnter' }, {
+      group = augroup,
+      buffer = buf,
+      callback = function()
+        resize_prompt_wins(buf)
+      end,
+    })
+  end
+
   vim.api.nvim_create_autocmd('BufWipeout', {
     group = augroup,
     buffer = buf,
     once = true,
     callback = function()
+      for w in pairs(prompt_win_widths) do
+        if not vim.api.nvim_win_is_valid(w) then
+          prompt_win_widths[w] = nil
+        end
+      end
       local s = sessions_by_buf[buf]
       sessions_by_buf[buf] = nil
       if not s then
@@ -444,17 +516,18 @@ function M.handle_request(req)
   }
   active_sessions[session] = true
 
-  local function compute_split_height(kind)
+  local function compute_cmdline_height()
     local win_h = vim.api.nvim_win_get_height(0)
-    local max_h = (kind == 'prompt') and 12 or 6
-    return math.min(max_h, math.max(3, math.floor(win_h / 2)))
+    return math.min(6, math.max(3, math.floor(win_h / 2)))
   end
 
   local first_win = nil
   if #files == 0 then
-    if edit_kind == 'cmdline' or edit_kind == 'prompt' then
-      local h = compute_split_height(edit_kind)
+    if edit_kind == 'cmdline' then
+      local h = compute_cmdline_height()
       vim.cmd('noswapfile aboveleft ' .. h .. 'new')
+    elseif edit_kind == 'prompt' then
+      vim.cmd('noswapfile belowright 1new')
     else
       vim.cmd('vnew')
     end
@@ -465,9 +538,11 @@ function M.handle_request(req)
     for idx, file in ipairs(files) do
       local escaped = vim.fn.fnameescape(file)
       if idx == 1 then
-        if edit_kind == 'cmdline' or edit_kind == 'prompt' then
-          local h = compute_split_height(edit_kind)
+        if edit_kind == 'cmdline' then
+          local h = compute_cmdline_height()
           vim.cmd('noswapfile aboveleft ' .. h .. 'split ' .. escaped)
+        elseif edit_kind == 'prompt' then
+          vim.cmd('noswapfile belowright 1split ' .. escaped)
         else
           vim.cmd('vsplit ' .. escaped)
         end
@@ -485,6 +560,8 @@ function M.handle_request(req)
     if edit_kind == 'prompt' then
       vim.wo[first_win].wrap = true
       vim.wo[first_win].linebreak = true
+      vim.wo[first_win].winfixheight = true
+      resize_prompt_wins(vim.api.nvim_win_get_buf(first_win))
     end
     pcall(vim.api.nvim_set_current_win, first_win)
   end
@@ -511,6 +588,36 @@ function M.setup()
       for session in pairs(active_sessions) do
         session.exit_code = 1
         notify_session(session)
+      end
+    end,
+  })
+
+  vim.api.nvim_create_autocmd('VimResized', {
+    group = augroup,
+    callback = function()
+      for b, s in pairs(sessions_by_buf) do
+        if s and s.edit_kind == 'prompt' and vim.api.nvim_buf_is_valid(b) then
+          resize_prompt_wins(b)
+        end
+      end
+    end,
+  })
+
+  vim.api.nvim_create_autocmd('WinResized', {
+    group = augroup,
+    callback = function()
+      local wins = vim.v.event and vim.v.event.windows or {}
+      for _, win in ipairs(wins) do
+        if vim.api.nvim_win_is_valid(win) then
+          local b = vim.api.nvim_win_get_buf(win)
+          local s = sessions_by_buf[b]
+          if s and s.edit_kind == 'prompt' then
+            local cur_w = vim.api.nvim_win_get_width(win)
+            if cur_w ~= prompt_win_widths[win] then
+              resize_prompt_win(win, b)
+            end
+          end
+        end
       end
     end,
   })
