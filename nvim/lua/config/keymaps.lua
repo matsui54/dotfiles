@@ -143,20 +143,21 @@ vim.keymap.set({ 'i', 's' }, '<C-b>', function()
 end, { desc = 'Snippet: Jump prev placeholder', expr = true, silent = true })
 
 -- Yank file/line reference for AI CLIs (agy / claude)
-local function format_file_ref(buf, l1, l2)
-  local path = vim.api.nvim_buf_get_name(buf)
-  if not path or path == '' then
-    return nil
-  end
-
+local function format_path_ref(path, opts)
+  opts = opts or {}
   local norm_path = vim.fs.normalize(path)
-  local cwd = vim.fs.normalize(vim.fn.getcwd())
+  local cwd = vim.fs.normalize(opts.cwd or vim.fn.getcwd())
   local rel = vim.fs.relpath(cwd, norm_path)
   local display = (rel and rel ~= '' and not vim.startswith(rel, '..'))
     and rel
     or vim.fn.fnamemodify(norm_path, ':~')
 
+  if opts.is_dir and display ~= '/' and not vim.endswith(display, '/') then
+    display = display .. '/'
+  end
+
   local ref = '@' .. display
+  local l1, l2 = opts.l1, opts.l2
   if l1 and l2 then
     if l1 > l2 then
       l1, l2 = l2, l1
@@ -168,6 +169,54 @@ local function format_file_ref(buf, l1, l2)
     end
   end
   return ref
+end
+
+local function format_dir_refs(buf, l1, l2)
+  local dir = vim.api.nvim_buf_get_name(buf)
+  if not dir or dir == '' then
+    return nil
+  end
+
+  -- nvim.dir sets buffer-local cwd via :bcd, so resolve relative to tab/global cwd
+  local cwd = vim.fn.getcwd(-1, 0)
+  if l1 and l2 then
+    if l1 > l2 then
+      l1, l2 = l2, l1
+    end
+  else
+    l1 = vim.fn.line('.')
+    l2 = l1
+  end
+
+  local lines = vim.api.nvim_buf_get_lines(buf, l1 - 1, l2, false)
+  local refs = {}
+  for _, line in ipairs(lines) do
+    if line ~= '' then
+      local is_dir = line:sub(-1) == '/'
+      local raw = is_dir and line:sub(1, -2) or line
+      local name = raw:gsub('%z', '\n')
+      local full = vim.fs.joinpath(dir, name)
+      refs[#refs + 1] = format_path_ref(full, { is_dir = is_dir, cwd = cwd })
+    end
+  end
+
+  if #refs == 0 then
+    return format_path_ref(dir, { is_dir = true, cwd = cwd })
+  end
+  return table.concat(refs, ' ')
+end
+
+local function format_file_ref(buf, l1, l2)
+  if vim.bo[buf].filetype == 'directory' then
+    return format_dir_refs(buf, l1, l2)
+  end
+
+  local path = vim.api.nvim_buf_get_name(buf)
+  if not path or path == '' then
+    return nil
+  end
+
+  return format_path_ref(path, { l1 = l1, l2 = l2 })
 end
 
 local function yank_file_ref(with_lines)
