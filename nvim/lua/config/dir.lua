@@ -49,8 +49,8 @@ local function apply_win_opts(win)
       cursorline = vim.wo[win].cursorline,
     }
   end
-  vim.wo[win].signcolumn = 'no'
-  vim.wo[win].cursorline = true
+  api.nvim_set_option_value('signcolumn', 'no', { win = win, scope = 'local' })
+  api.nvim_set_option_value('cursorline', true, { win = win, scope = 'local' })
 end
 
 ---@param win integer
@@ -64,9 +64,9 @@ local function restore_win_opts(win, buf)
     return
   end
   vim.w[win].my_dir_saved_wo = nil
+  api.nvim_set_option_value('cursorline', saved.cursorline, { win = win, scope = 'local' })
   if api.nvim_buf_is_valid(buf) and vim.bo[buf].buftype ~= 'terminal' then
-    vim.wo[win].signcolumn = saved.signcolumn
-    vim.wo[win].cursorline = saved.cursorline
+    api.nvim_set_option_value('signcolumn', saved.signcolumn, { win = win, scope = 'local' })
   end
 end
 
@@ -677,6 +677,26 @@ api.nvim_create_autocmd('FileType', {
     vim.keymap.set('n', 'P', function()
       M.paste(true)
     end, { buffer = buf, silent = true, desc = 'Dir: Paste yanked entries with rename' })
+  end,
+})
+
+api.nvim_create_autocmd('WinNew', {
+  group = group,
+  callback = function()
+    local win = api.nvim_get_current_win()
+    if not api.nvim_win_is_valid(win) or api.nvim_win_get_config(win).relative ~= '' then
+      return
+    end
+    if vim.w[win].my_dir_saved_wo ~= nil then
+      return
+    end
+    local prev_win = vim.fn.win_getid(vim.fn.winnr('#'))
+    if prev_win ~= 0 and prev_win ~= win and api.nvim_win_is_valid(prev_win) then
+      local prev_saved = vim.w[prev_win].my_dir_saved_wo
+      if prev_saved ~= nil then
+        vim.w[win].my_dir_saved_wo = vim.deepcopy(prev_saved)
+      end
+    end
   end,
 })
 
