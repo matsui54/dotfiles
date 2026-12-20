@@ -18,7 +18,6 @@ from pkglib import (
     LOCAL_DIR,
     SRC_DIR,
     ArchiveSpec,
-    CargoInstall,
     Custom,
     GitHubRelease,
     GoInstall,
@@ -590,8 +589,12 @@ PACKAGES = [
     # --- Optional Packages (LSPs, Runtimes, Tools) ---
     Pkg(
         "tree-sitter",
-        desc="tree-sitter CLI (built from source via cargo)",
-        source=CargoInstall(crate="tree-sitter-cli", bins=["tree-sitter"]),
+        desc="tree-sitter CLI (prebuilt binary)",
+        source=GitHubRelease(
+            repo="tree-sitter/tree-sitter",
+            asset="tree-sitter-linux-x64.gz",
+            bins=["tree-sitter"],
+        ),
     ),
     Pkg(
         "zoxide",

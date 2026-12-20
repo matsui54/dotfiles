@@ -18,16 +18,16 @@
     "version": "v10.5.2"
   },
   "fzf": {
-    "sha256": "0d6640f83582d991cf429754baad64b07e3a4e439a6019670f4b91da1314141c",
-    "size": 2294235,
-    "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-linux_amd64.tar.gz",
-    "version": "v0.75.0"
+    "sha256": "7eb7b8db41cd3d996979cc816e79221613aa841ab895943b4156fca44177d4a5",
+    "size": 2375954,
+    "url": "https://github.com/junegunn/fzf/releases/download/v0.76.0/fzf-0.76.0-linux_amd64.tar.gz",
+    "version": "v0.76.0"
   },
   "go": {
-    "sha256": "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840",
-    "size": 70680823,
-    "url": "https://go.dev/dl/go1.27.4.linux-amd64.tar.gz",
-    "version": "go1.27.4"
+    "sha256": "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91",
+    "size": 70771336,
+    "url": "https://go.dev/dl/go1.27.5.linux-amd64.tar.gz",
+    "version": "go1.27.5"
   },
   "konata": {
     "sha256": "cd98a2dd24f730f611ae7c024a68866b39c13e799bc6e45c090af91491bf1cc3",
@@ -36,19 +36,19 @@
     "version": "2026-12-02-b6dc294"
   },
   "lua-language-server": {
-    "sha256": "93ad326b10f6c00911dd8c450fa098332dbd8f9f45d1052f5636a2d54479b947",
-    "size": 3696210,
-    "url": "https://github.com/LuaLS/lua-language-server/releases/download/3.19.2/lua-language-server-3.19.2-linux-x64.tar.gz",
-    "version": "3.19.2"
+    "sha256": "a43117ea088ff99c5b312e57c2d491d5fe4d31c9014550778d95aee1e356a558",
+    "size": 3721552,
+    "url": "https://github.com/LuaLS/lua-language-server/releases/download/3.19.4/lua-language-server-3.19.4-linux-x64.tar.gz",
+    "version": "3.19.4"
   },
   "mcp-language-server": {
     "version": "v0.1.1"
   },
   "node": {
-    "sha256": "9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1",
+    "sha256": "382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae",
     "size": 0,
-    "url": "https://nodejs.org/dist/v26.14.0/node-v26.14.0-linux-x64.tar.xz",
-    "version": "v26.14.0"
+    "url": "https://nodejs.org/dist/v26.15.1/node-v26.15.1-linux-x64.tar.xz",
+    "version": "v26.15.1"
   },
   "nvim": {
     "commit": "16d7f0183c8213197910de9c444f7e918d30cf30",
@@ -67,8 +67,8 @@
     "version": "v0.13.0"
   },
   "nvim-nightly": {
-    "commit": "add9e7ef4caf3f5931ea46836d2bf3a4468c913f",
-    "version": "nightly-add9e7e"
+    "commit": "bd1947bf2da9adfdb07623fd045033315222d683",
+    "version": "nightly-bd1947b"
   },
   "nvim-nightly-bin": {
     "old_glibc": {
@@ -77,10 +77,10 @@
       "url": "https://github.com/neovim/neovim-releases/releases/download/nightly/nvim-linux-x86_64.tar.gz",
       "version": "nightly-4dde1a3"
     },
-    "sha256": "70f379f78eb919eaaf360dcaa3ef23b8e9e8f301d122ab7fa115b233be758d8a",
-    "size": 25664509,
+    "sha256": "f9da70350a9d0362da6b465b9a4f98d801accf72abad93dbb63fad9a43648b35",
+    "size": 25739761,
     "url": "https://github.com/neovim/neovim/releases/download/nightly/nvim-linux-x86_64.tar.gz",
-    "version": "nightly-70f379f"
+    "version": "nightly-f9da703"
   },
   "pyright": {
     "sha256": "bf5f473f6167c0d14175492c3263d783b4489a6956e1c06c18e15228e3a3fa42",
@@ -95,9 +95,9 @@
     "version": "16.0.0"
   },
   "rust": {
-    "rustup_version": "1.29.3",
-    "sha256": "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55",
-    "url": "https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init",
+    "rustup_version": "1.29.4",
+    "sha256": "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13",
+    "url": "https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init",
     "version": "1.100.1"
   },
   "serena": {
@@ -116,19 +116,22 @@
     "version": "v0.3.1"
   },
   "tree-sitter": {
-    "version": "0.27.2"
+    "sha256": "7e2749220beb2aa6cfdde777b71539bd6dfbbcaf6ad5ecf5c2fe19eeeabb2c6e",
+    "size": 8710340,
+    "url": "https://github.com/tree-sitter/tree-sitter/releases/download/v0.27.3/tree-sitter-linux-x64.gz",
+    "version": "v0.27.3"
   },
   "uv": {
-    "sha256": "926d1122d4033fc7ff0d710d65430d98fdb2fad1fd527ee7fb78ad244910a271",
-    "size": 19066733,
-    "url": "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-musl.tar.gz",
-    "version": "0.13.13"
+    "sha256": "faea6f7a44be208b108a0356a889cad02491e558920276c8622cf8c9d2caca08",
+    "size": 19079478,
+    "url": "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-musl.tar.gz",
+    "version": "0.14.0"
   },
   "verible": {
-    "sha256": "8d9b868f57b092511e94a9e5706de718fa95bae6a48f8aeb3c297323760d4203",
-    "size": 17583945,
-    "url": "https://github.com/chipsalliance/verible/releases/download/v0.0-4306-g230db676/verible-v0.0-4306-g230db676-linux-static-x86_64.tar.gz",
-    "version": "v0.0-4306-g230db676"
+    "sha256": "b8a949679a10ee2f469c2966e251ff9e39c738938897691e92cbdedc89f7e88d",
+    "size": 17570860,
+    "url": "https://github.com/chipsalliance/verible/releases/download/v0.0-4318-g18044dc8/verible-v0.0-4318-g18044dc8-linux-static-x86_64.tar.gz",
+    "version": "v0.0-4318-g18044dc8"
   },
   "zig": {
     "sha256": "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a",
