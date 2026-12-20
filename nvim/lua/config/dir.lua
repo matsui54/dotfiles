@@ -28,12 +28,72 @@ local function setup_highlights()
   api.nvim_set_hl(0, 'MyDirMeta', { link = 'Dimmed', default = true })
   api.nvim_set_hl(0, 'MyDirSymlink', { link = 'Dimmed', default = true })
   api.nvim_set_hl(0, 'MyDirBrokenLink', { link = 'DiagnosticError', default = true })
+  api.nvim_set_hl(0, 'MyDirWinbarPath', { link = 'Directory', default = true })
+  api.nvim_set_hl(0, 'MyDirWinbarHint', { link = 'Comment', default = true })
+  api.nvim_set_hl(0, 'MyDirWinbarBadge', { link = 'Special', default = true })
 end
 
 setup_highlights()
 
+---@param dir string|nil
+local function zoxide_add(dir)
+  if vim.fn.executable('zoxide') ~= 1 then
+    return
+  end
+  if not dir or dir == '' or vim.fn.isdirectory(dir) ~= 1 then
+    return
+  end
+  pcall(vim.system, { 'zoxide', 'add', '--', dir })
+end
+
 -- Global "-" mapping to open parent directory from any buffer
 vim.keymap.set('n', '-', '<Plug>(nvim-dir-up)', { desc = 'Dir: Open parent directory' })
+
+local DIR_WINBAR = "%!v:lua.require('config.dir').winbar()"
+
+---@return string
+function M.winbar()
+  local win = vim.g.statusline_winid
+  if not win or win == 0 or not api.nvim_win_is_valid(win) then
+    win = api.nvim_get_current_win()
+  end
+  if not api.nvim_win_is_valid(win) then
+    return ''
+  end
+  local buf = api.nvim_win_get_buf(win)
+  if not api.nvim_buf_is_valid(buf) or vim.bo[buf].filetype ~= 'directory' then
+    return ''
+  end
+
+  local raw_dir = api.nvim_buf_get_name(buf)
+  local dir = raw_dir ~= '' and vim.fn.fnamemodify(raw_dir, ':~') or ''
+  if dir ~= '' and dir ~= '/' and not vim.endswith(dir, '/') then
+    dir = dir .. '/'
+  end
+  local esc_dir = dir:gsub('%%', '%%%%')
+
+  local left = ' %#MyDirWinbarPath#%<' .. esc_dir
+  local left_w = 1 + vim.fn.strdisplaywidth(dir)
+  if rich_enabled then
+    left = left .. ' %#MyDirWinbarBadge#[rich]'
+    left_w = left_w + 7
+  end
+
+  local toggle_hint = rich_enabled and '<C-g>:simple' or '<C-g>:rich'
+  local full_hint = '-:up  a/o:split  ' .. toggle_hint .. '  <Space>s:dirs  yy/p/P:copy '
+  local short_hint = toggle_hint .. ' '
+
+  local win_w = api.nvim_win_get_width(win)
+  local avail = win_w - left_w - 2
+  local right = ''
+  if avail >= #full_hint then
+    right = '%=%#MyDirWinbarHint#' .. full_hint
+  elseif avail >= #short_hint then
+    right = '%=%#MyDirWinbarHint#' .. short_hint
+  end
+
+  return left .. right .. '%*'
+end
 
 ---@param win integer
 local function apply_win_opts(win)
@@ -47,10 +107,12 @@ local function apply_win_opts(win)
     vim.w[win].my_dir_saved_wo = {
       signcolumn = vim.wo[win].signcolumn,
       cursorline = vim.wo[win].cursorline,
+      winbar = vim.wo[win].winbar,
     }
   end
   api.nvim_set_option_value('signcolumn', 'no', { win = win, scope = 'local' })
   api.nvim_set_option_value('cursorline', true, { win = win, scope = 'local' })
+  api.nvim_set_option_value('winbar', DIR_WINBAR, { win = win, scope = 'local' })
 end
 
 ---@param win integer
@@ -65,6 +127,7 @@ local function restore_win_opts(win, buf)
   end
   vim.w[win].my_dir_saved_wo = nil
   api.nvim_set_option_value('cursorline', saved.cursorline, { win = win, scope = 'local' })
+  api.nvim_set_option_value('winbar', saved.winbar or '', { win = win, scope = 'local' })
   if api.nvim_buf_is_valid(buf) and vim.bo[buf].buftype ~= 'terminal' then
     api.nvim_set_option_value('signcolumn', saved.signcolumn, { win = win, scope = 'local' })
   end
@@ -286,6 +349,7 @@ function M.toggle_rich()
   if not pcall(api.nvim__redraw, { buf = 0, valid = false }) then
     vim.cmd('redraw')
   end
+  pcall(vim.cmd, 'redrawstatus!')
 end
 
 ---@param line string|nil
@@ -644,6 +708,8 @@ api.nvim_create_autocmd('FileType', {
           args = { dir },
           magic = { file = false, bar = false },
         }, {})
+        -- nvim.dir sets :bcd to dir, which suppresses DirChanged for :tcd to the same path
+        zoxide_add(dir)
       end
     end, { buffer = buf, silent = true, desc = 'Change tab-local dir to current directory' })
 
@@ -787,6 +853,15 @@ api.nvim_create_autocmd('TextYankPost', {
     if file_clipboard and file_clipboard.regname == regname then
       file_clipboard = nil
     end
+  end,
+})
+
+api.nvim_create_autocmd('DirChanged', {
+  group = group,
+  pattern = { 'global', 'tabpage' },
+  callback = function(args)
+    local dir = (vim.v.event and vim.v.event.cwd) or args.file
+    zoxide_add(dir)
   end,
 })
 

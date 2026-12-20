@@ -33,5 +33,6 @@ vim.keymap.set('n', '<Space>m', function() require('my.finder').manpages() end, 
 vim.keymap.set('n', '<Space>o', function() require('my.finder').oldfiles() end, { desc = 'Finder: Oldfiles' })
 vim.keymap.set('n', '<Space>r', function() require('my.finder').resume() end, { desc = 'Finder: Resume' })
 vim.keymap.set('n', '<Space>s', function() require('my.finder').dirs() end, { desc = 'Finder: Find directories' })
+vim.keymap.set('n', '<Space>z', function() require('my.finder').zoxide() end, { desc = 'Finder: Zoxide directories' })
 
 return {}

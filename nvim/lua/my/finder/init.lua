@@ -135,6 +135,13 @@ function M.dirs_in_dir(dir, opts)
 end
 
 ---@param opts? table
+function M.zoxide(opts)
+  register_command()
+  local source = require('my.finder.sources.zoxide').new(opts)
+  ui.open(source, opts)
+end
+
+---@param opts? table
 function M.live_grep(opts)
   register_command()
   local source = require('my.finder.sources.grep').new(opts)

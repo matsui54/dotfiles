@@ -164,6 +164,86 @@ local function open_dir(path, open_cmd)
   }, {})
 end
 
+---@param item table
+---@param _pctx table
+---@param cb fun(lines: string|string[], opts?: table)
+function M.preview_dir(item, _pctx, cb)
+  if not item or not item.path or item.path == '' then
+    cb('(no preview)')
+    return
+  end
+
+  if vim.fn.isdirectory(item.path) ~= 1 then
+    cb('(directory not found)')
+    return
+  end
+
+  local handle = uv.fs_scandir(item.path)
+  if not handle then
+    cb('(cannot open directory)')
+    return
+  end
+
+  local children = {}
+  while true do
+    local name, typ = uv.fs_scandir_next(handle)
+    if not name then
+      break
+    end
+    local is_dir = (typ == 'directory')
+      or (typ == 'link' and vim.fn.isdirectory(vim.fs.joinpath(item.path, name)) == 1)
+    children[#children + 1] = { name = name, is_dir = is_dir }
+  end
+
+  table.sort(children, function(a, b)
+    if a.is_dir ~= b.is_dir then
+      return a.is_dir
+    end
+    return a.name < b.name
+  end)
+
+  if #children == 0 then
+    cb({ '(empty directory)' }, {
+      skip_ts = true,
+      highlights = { { row = 0, col_start = 0, col_end = -1, hl_group = 'Comment' } },
+    })
+    return
+  end
+
+  local lines = {}
+  local highlights = {}
+  local count = math.min(#children, PREVIEW_MAX_ENTRIES)
+  for i = 1, count do
+    local c = children[i]
+    if c.is_dir then
+      lines[i] = c.name .. '/'
+      highlights[#highlights + 1] = {
+        row = i - 1,
+        col_start = 0,
+        col_end = -1,
+        hl_group = 'Directory',
+      }
+    else
+      lines[i] = c.name
+    end
+  end
+
+  if #children > PREVIEW_MAX_ENTRIES then
+    lines[#lines + 1] = string.format('... (+%d more)', #children - PREVIEW_MAX_ENTRIES)
+    highlights[#highlights + 1] = {
+      row = #lines - 1,
+      col_start = 0,
+      col_end = -1,
+      hl_group = 'Comment',
+    }
+  end
+
+  cb(lines, {
+    skip_ts = true,
+    highlights = highlights,
+  })
+end
+
 ---@param source_opts? table
 ---@return table
 function M.new(source_opts)
@@ -261,77 +341,7 @@ function M.new(source_opts)
       }
     end,
 
-    preview = function(item, _pctx, cb)
-      if not item or not item.path or item.path == '' then
-        cb('(no preview)')
-        return
-      end
-
-      local handle = uv.fs_scandir(item.path)
-      if not handle then
-        cb('(cannot open directory)')
-        return
-      end
-
-      local children = {}
-      while true do
-        local name, typ = uv.fs_scandir_next(handle)
-        if not name then
-          break
-        end
-        local is_dir = (typ == 'directory')
-          or (typ == 'link' and vim.fn.isdirectory(vim.fs.joinpath(item.path, name)) == 1)
-        children[#children + 1] = { name = name, is_dir = is_dir }
-      end
-
-      table.sort(children, function(a, b)
-        if a.is_dir ~= b.is_dir then
-          return a.is_dir
-        end
-        return a.name < b.name
-      end)
-
-      if #children == 0 then
-        cb({ '(empty directory)' }, {
-          skip_ts = true,
-          highlights = { { row = 0, col_start = 0, col_end = -1, hl_group = 'Comment' } },
-        })
-        return
-      end
-
-      local lines = {}
-      local highlights = {}
-      local count = math.min(#children, PREVIEW_MAX_ENTRIES)
-      for i = 1, count do
-        local c = children[i]
-        if c.is_dir then
-          lines[i] = c.name .. '/'
-          highlights[#highlights + 1] = {
-            row = i - 1,
-            col_start = 0,
-            col_end = -1,
-            hl_group = 'Directory',
-          }
-        else
-          lines[i] = c.name
-        end
-      end
-
-      if #children > PREVIEW_MAX_ENTRIES then
-        lines[#lines + 1] = string.format('... (+%d more)', #children - PREVIEW_MAX_ENTRIES)
-        highlights[#highlights + 1] = {
-          row = #lines - 1,
-          col_start = 0,
-          col_end = -1,
-          hl_group = 'Comment',
-        }
-      end
-
-      cb(lines, {
-        skip_ts = true,
-        highlights = highlights,
-      })
-    end,
+    preview = M.preview_dir,
 
     on_select = function(targets, cmd, ctx)
       if ctx and ctx.origin_win and vim.api.nvim_win_is_valid(ctx.origin_win) then

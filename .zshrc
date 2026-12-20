@@ -185,3 +185,7 @@ if [[ -o interactive && "$TERM" != "dumb" ]]; then
     PROMPT+=$'%{\e]133;B\a%}'
   fi
 fi
+
+if command -v zoxide >/dev/null 2>&1; then
+  eval "$(zoxide init zsh --cmd cd)"
+fi
