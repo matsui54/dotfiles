@@ -1,6 +1,7 @@
 local editor = require('my.term.editor')
 local guard = require('my.term.guard')
 local jump = require('my.term.jump')
+local prompt = require('my.term.prompt')
 local shell = require('my.term.shell')
 local store = require('my.term.store')
 local window = require('my.term.window')
@@ -59,6 +60,7 @@ local function close_entry_and_cleanup(entry)
   if not entry then
     return
   end
+  prompt.cleanup(entry.id)
   if entry.buf and vim.api.nvim_buf_is_valid(entry.buf) then
     if vim.api.nvim_get_current_buf() == entry.buf then
       exit_terminal_mode_if_needed(entry)
@@ -238,6 +240,7 @@ function M.toggle(layout, opts)
   local cur_win = vim.api.nvim_get_current_win()
   local cur_buf = vim.api.nvim_win_get_buf(cur_win)
   local cur_entry = store.get_by_buf(cur_buf)
+  local cur_tab = vim.api.nvim_get_current_tabpage()
 
   if cur_entry then
     local mode = vim.api.nvim_get_mode().mode
@@ -246,15 +249,16 @@ function M.toggle(layout, opts)
     else
       cur_entry.last_mode = 'n'
     end
+    prompt.hide_for_term(cur_entry.id, cur_tab)
     window.hide_win(cur_win, cur_entry)
     return
   end
 
-  local cur_tab = vim.api.nvim_get_current_tabpage()
   local cur = store.get_current()
   if cur then
     local wins = store.find_wins_in_tab(cur.buf, cur_tab)
     if #wins > 0 then
+      prompt.hide_for_term(cur.id, cur_tab)
       window.hide_win(wins[1], cur)
       return
     end
@@ -262,6 +266,7 @@ function M.toggle(layout, opts)
 
   local visible = store.find_all_term_wins_in_tab(cur_tab)
   if #visible > 0 then
+    prompt.hide_for_term(visible[1].entry.id, cur_tab)
     window.hide_win(visible[1].win, visible[1].entry)
     return
   end
@@ -580,6 +585,13 @@ function M.rotate()
   end
 end
 
+---@param opts? { startinsert?: boolean }
+---@return integer|nil win
+function M.prompt(opts)
+  M.setup()
+  return prompt.toggle(opts)
+end
+
 ---@param entry? MyTermEntry
 function M.exit_terminal_mode(entry)
   exit_terminal_mode_if_needed(entry)
@@ -754,6 +766,7 @@ local function register_autocmds()
       shell.cleanup_buf(ev.buf)
       local entry = store.get_by_buf(ev.buf)
       if entry then
+        prompt.cleanup(entry.id)
         store.remove(entry.id)
       end
     end,
@@ -832,6 +845,10 @@ local function register_commands()
   vim.api.nvim_create_user_command('TermUnwrapToggle', function()
     yank.toggle()
   end, { desc = 'Toggle terminal yank unwrap' })
+
+  vim.api.nvim_create_user_command('TermPrompt', function()
+    M.prompt()
+  end, { desc = 'Toggle dedicated prompt buffer for terminal' })
 end
 
 ---@param opts? table
@@ -848,6 +865,7 @@ function M.setup(opts)
 
   shell.setup_highlights()
   editor.setup()
+  prompt.setup()
   register_autocmds()
   register_commands()
 

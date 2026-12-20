@@ -36,4 +36,8 @@ vim.keymap.set('x', [[<C-\>s]], function()
   require('my.term').send_visual()
 end, { silent = true, desc = 'Term: send visual selection' })
 
+vim.keymap.set({ 'n', 't', 'i' }, [[<C-\>p]], function()
+  require('my.term').prompt()
+end, { silent = true, desc = 'Term: toggle/focus prompt buffer' })
+
 return {}
