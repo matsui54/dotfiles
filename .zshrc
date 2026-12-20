@@ -136,9 +136,9 @@ if [[ -f ~/.zsh/git-prompt.zsh/git-prompt.zsh || -f ~/git-prompt.zsh/git-prompt.
   ZSH_THEME_GIT_PROMPT_CLEAN="%{$fg_bold[green]%}"
 
   if [ -n "$SSH_CONNECTION" ]; then
-    PROMPT=$'┏╸%F{magenta}%n@%m%f: %(?..%F{red}%?%f · )%B%~%b$(gitprompt)\n┗╸%F{blue}❯%f%F{cyan}❯%f%F{green}❯%f '
+    PROMPT=$'%F{magenta}%n@%m%f: %(?..%F{red}%?%f · )%B%~%b$(gitprompt)\n%F{blue}❯%f '
   else
-    PROMPT=$'┏╸%(?..%F{red}%?%f · )%B%~%b$(gitprompt)\n┗╸%F{blue}❯%f%F{cyan}❯%f%F{green}❯%f '
+    PROMPT=$'%(?..%F{red}%?%f · )%B%~%b$(gitprompt)\n%F{blue}❯%f '
   fi
   RPROMPT=''
 fi
