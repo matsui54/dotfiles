@@ -5,6 +5,7 @@ local uv = vim.uv or vim.loop
 
 local rich_enabled = false
 local ns = api.nvim_create_namespace('my.dir.rich')
+local ns_git = api.nvim_create_namespace('my.dir.git')
 local group = api.nvim_create_augroup('my.dir', { clear = true })
 
 ---@type table<integer, { dir: string, entries: table<string, table>, git: { state: 'idle'|'loading'|'done', map: table<string, table>, has_any: boolean } }>
@@ -298,6 +299,46 @@ local function parse_git_status(stdout, prefix)
   return map
 end
 
+---@param line string|nil
+---@return { name: string, is_dir: boolean }|nil
+local function decode_dir_line(line)
+  if not line or line == '' then
+    return nil
+  end
+  local is_dir = line:sub(-1) == '/'
+  local raw = is_dir and line:sub(1, -2) or line
+  local name = raw:gsub('%z', '\n')
+  if name == '' then
+    return nil
+  end
+  return { name = name, is_dir = is_dir }
+end
+
+---@param buf integer
+---@param cache? table
+local function apply_git_extmarks(buf, cache)
+  if not api.nvim_buf_is_valid(buf) then
+    return
+  end
+  api.nvim_buf_clear_namespace(buf, ns_git, 0, -1)
+  if not rich_enabled or vim.bo[buf].filetype ~= 'directory' or not cache or not cache.git.has_any then
+    return
+  end
+
+  local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+  for idx, line in ipairs(lines) do
+    if line ~= '' then
+      local entry = decode_dir_line(line)
+      local git_entry = entry and cache.git.map[entry.name] or nil
+      local badge = git_entry and git_entry.badge or { '  ', 'MyDirMeta' }
+      api.nvim_buf_set_extmark(buf, ns_git, idx - 1, 0, {
+        virt_text = { badge },
+        virt_text_pos = 'inline',
+      })
+    end
+  end
+end
+
 ---@param buf integer
 ---@param cache table
 local function fetch_git_status(buf, cache)
@@ -332,6 +373,7 @@ local function fetch_git_status(buf, cache)
               map = map,
               has_any = next(map) ~= nil,
             }
+            apply_git_extmarks(buf, cache)
             pcall(api.nvim__redraw, { buf = buf, valid = false })
           end
         end)
@@ -346,25 +388,24 @@ end
 
 function M.toggle_rich()
   rich_enabled = not rich_enabled
+  for _, buf in ipairs(api.nvim_list_bufs()) do
+    if api.nvim_buf_is_valid(buf) and api.nvim_buf_is_loaded(buf) and vim.bo[buf].filetype == 'directory' then
+      if rich_enabled then
+        local cache = ensure_cache(buf)
+        if cache.git.state == 'done' then
+          apply_git_extmarks(buf, cache)
+        elseif cache.git.state == 'idle' then
+          fetch_git_status(buf, cache)
+        end
+      else
+        api.nvim_buf_clear_namespace(buf, ns_git, 0, -1)
+      end
+    end
+  end
   if not pcall(api.nvim__redraw, { buf = 0, valid = false }) then
     vim.cmd('redraw')
   end
   pcall(vim.cmd, 'redrawstatus!')
-end
-
----@param line string|nil
----@return { name: string, is_dir: boolean }|nil
-local function decode_dir_line(line)
-  if not line or line == '' then
-    return nil
-  end
-  local is_dir = line:sub(-1) == '/'
-  local raw = is_dir and line:sub(1, -2) or line
-  local name = raw:gsub('%z', '\n')
-  if name == '' then
-    return nil
-  end
-  return { name = name, is_dir = is_dir }
 end
 
 ---@return boolean
@@ -646,16 +687,6 @@ api.nvim_set_decoration_provider(ns, {
     local cache = ensure_cache(buf)
     local meta = get_entry_meta(cache, line)
 
-    if cache.git.has_any then
-      local git_entry = cache.git.map[meta.name]
-      local badge = git_entry and git_entry.badge or { '  ', 'MyDirMeta' }
-      api.nvim_buf_set_extmark(buf, ns, row, 0, {
-        virt_text = { badge },
-        virt_text_pos = 'inline',
-        ephemeral = true,
-      })
-    end
-
     if meta.glyph then
       api.nvim_buf_set_extmark(buf, ns, row, #line, {
         virt_text = { { meta.glyph, 'MyDirMeta' } },
@@ -784,6 +815,9 @@ api.nvim_create_autocmd('User', {
   pattern = 'DirReadPost',
   callback = function(args)
     buf_cache[args.buf] = nil
+    if api.nvim_buf_is_valid(args.buf) then
+      api.nvim_buf_clear_namespace(args.buf, ns_git, 0, -1)
+    end
   end,
 })
 
